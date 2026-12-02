@@ -1,0 +1,16 @@
+# macOS
+.DS_Store
+
+# Local inventories: contain your user name, host names, IP addresses and
+# password hash. Only the example is part of the repository.
+inventory/*
+!inventory/example.yml
+
+# Ansible and Python runtime files
+*.retry
+__pycache__/
+.pytest_cache/
+
+# Local tool files
+CLAUDE.*
+.claude/

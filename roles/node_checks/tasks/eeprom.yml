@@ -1,0 +1,22 @@
+---
+- name: Read the active EEPROM configuration
+  ansible.builtin.command: vcgencmd bootloader_config
+  register: node_eeprom_config
+  changed_when: false
+
+- name: Compare with the settings for network boot
+  ansible.builtin.set_fact:
+    node_eeprom_missing: >-
+      {{ node_eeprom_config.stdout
+         | eeprom_missing(eeprom_model_settings[node_family] | combine(eeprom_common_settings)) }}
+
+- name: Check the EEPROM configuration
+  ansible.builtin.assert:
+    that:
+      - node_eeprom_missing | length == 0
+    fail_msg: >-
+      {{ inventory_hostname }}: EEPROM not configured for network boot
+      ({{ node_eeprom_missing | join(', ') }}). Run first:
+      ansible-playbook onboard.yml -l {{ inventory_hostname }}. Nothing was changed.
+    quiet: true
+  when: node_checks_eeprom_assert | default(true) | bool

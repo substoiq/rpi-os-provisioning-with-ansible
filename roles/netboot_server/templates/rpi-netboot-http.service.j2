@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+[Unit]
+Description=rpi-os-provisioning netboot HTTP server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User={{ netboot_owner }}
+ExecStart=/usr/bin/python3 {{ netboot_lib_dir }}/netboot-http.py --http-root {{ netboot_http_dir }} --state {{ netboot_state_dir }} --tftp-root {{ netboot_tftp_dir }} --port {{ netboot_http_port }}
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

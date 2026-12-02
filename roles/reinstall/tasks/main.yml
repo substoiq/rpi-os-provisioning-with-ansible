@@ -1,0 +1,182 @@
+---
+# Reinstall one Pi over the network. Runs per Pi (the playbook uses serial).
+#   1. release it on the netboot server (one-shot, expires)
+#   2. on the Pi: check hostname and disk once more, erase the partition table
+#      of the SSD (it is no longer bootable) and reboot
+#   3. the Pi network-boots; the installer writes and verifies the image
+#   4. wait until the Pi is back with its hostname and cloud-init is done
+# Any error is recorded; no new Pi is started after an error, Pis that are
+# already running finish.
+
+- name: Skip this Pi after an earlier error
+  when: hostvars[netboot_server_host]['reinstall_failed'] | default(false) | bool
+  block:
+    - name: Record that this Pi was not started
+      ansible.builtin.set_fact:
+        reinstall_result: "skipped (not started: an earlier Pi failed)"
+
+    - name: Stop here for this Pi
+      ansible.builtin.meta: end_host
+
+- name: Reinstall
+  block:
+    - name: Release for network installation
+      ansible.builtin.include_tasks: arm.yml
+
+    # The node checks hostname, model and disk once more before it writes.
+    - name: Erase the SSD partition table and reboot
+      become: true
+      ansible.builtin.shell: |
+        set -e
+        [ "$(hostname)" = "{{ inventory_hostname }}" ] || { echo "hostname mismatch: $(hostname)"; exit 3; }
+        src="$(findmnt -no SOURCE /)"
+        disk="$(lsblk -no PKNAME "$src")"
+        disk="${disk%%$'\n'*}"
+        tran="$(lsblk -dno TRAN "/dev/$disk")"
+        model="$(tr -d '\0' </proc/device-tree/model)"
+        case "$model" in
+            "Raspberry Pi 4"*) case "$disk:$tran" in sd*:usb) ;; *) echo "root disk $disk ($tran) is not a USB disk"; exit 4 ;; esac ;;
+            "Raspberry Pi 5"*) case "$disk:$tran" in nvme*:nvme) ;; *) echo "root disk $disk ($tran) is not an NVMe disk"; exit 4 ;; esac ;;
+            *) echo "unsupported model: $model"; exit 5 ;;
+        esac
+        dd if=/dev/zero of="/dev/$disk" bs=1M count=1 conv=fsync status=none
+        sync
+        systemd-run --quiet --on-active=2 systemctl reboot
+        echo WIPED
+      args:
+        executable: /bin/bash
+      register: reinstall_wipe
+      changed_when: true
+      failed_when: false
+      # The Pi reboots 2 seconds after this command; a connection that drops
+      # is checked by the next task.
+      ignore_unreachable: true
+
+    - name: Check that the SSD was erased
+      ansible.builtin.assert:
+        that:
+          - "'WIPED' in reinstall_wipe.stdout | default('')"
+        fail_msg: >-
+          could not erase the SSD:
+          {{ (reinstall_wipe.stdout | default('') | trim) or (reinstall_wipe.msg | default('no output')) }}
+        quiet: true
+
+    - name: Wait for the installer to start (network boot)
+      delegate_to: "{{ netboot_server_host }}"
+      ansible.builtin.command: cat {{ netboot_state_dir }}/status/{{ inventory_hostname }}
+      register: reinstall_status
+      until: reinstall_status.rc == 0 and reinstall_status.stdout | length > 0
+      retries: "{{ (netboot_arm_ttl_minutes | int * 60 / netboot_poll_seconds | int) | int }}"
+      delay: "{{ netboot_poll_seconds | int }}"
+      changed_when: false
+      failed_when: false
+
+    - name: Check that the installer started
+      ansible.builtin.assert:
+        that:
+          - reinstall_status.rc == 0
+        fail_msg: >-
+          did not start network boot within {{ netboot_arm_ttl_minutes }} minutes
+          (check EEPROM, TFTP, cable). The SSD is erased: release it again with
+          ansible-playbook arm.yml -l {{ inventory_hostname }} and power-cycle it.
+        quiet: true
+
+    - name: Wait for the installer to finish
+      delegate_to: "{{ netboot_server_host }}"
+      ansible.builtin.command: cat {{ netboot_state_dir }}/status/{{ inventory_hostname }}
+      register: reinstall_status
+      until: reinstall_status.stdout.split() | first | default('') in ['done', 'failed']
+      retries: "{{ (netboot_install_timeout_minutes | int * 60 / netboot_poll_seconds | int) | int }}"
+      delay: "{{ netboot_poll_seconds | int }}"
+      changed_when: false
+      failed_when: false
+
+    - name: Check the installer result
+      ansible.builtin.assert:
+        that:
+          - reinstall_status.stdout.split() | first | default('') == 'done'
+        fail_msg: >-
+          {{ ('installer reported: ' ~ (reinstall_status.stdout.split(' ', 2) | last))
+             if reinstall_status.stdout.split() | first | default('') == 'failed'
+             else 'installation did not finish within ' ~ netboot_install_timeout_minutes
+                  ~ ' minutes (last status: ' ~ (reinstall_status.stdout.split() | first | default('none')) ~ ')' }}
+        quiet: true
+
+    # The reinstalled Pi has new SSH host keys. All Pis share one known_hosts
+    # file on this computer; ssh-keygen -R cannot run twice at the same time
+    # on it (known_hosts.old), so with reinstall_parallel > 1 the Pis take
+    # turns (throttle) and a collision is retried.
+    - name: Forget the old SSH host keys on this computer
+      delegate_to: localhost
+      throttle: 1
+      ansible.builtin.known_hosts:
+        name: "{{ item }}"
+        state: absent
+      loop: "{{ [inventory_hostname, ansible_host | default(inventory_hostname)] | unique }}"
+      register: reinstall_known_hosts
+      until: reinstall_known_hosts is not failed
+      retries: 3
+      delay: 2
+
+    - name: Close the old SSH connection
+      ansible.builtin.meta: reset_connection
+
+    - name: Wait for the Pi to come back on SSH
+      ansible.builtin.wait_for_connection:
+        delay: 10
+        timeout: "{{ netboot_install_timeout_minutes | int * 60 }}"
+
+    - name: Wait for cloud-init to finish
+      ansible.builtin.shell: |
+        timeout 900 cloud-init status --wait >/dev/null 2>&1
+        cloud-init status 2>/dev/null
+        echo "hostname=$(hostname)"
+        echo "marker=$(cat /var/lib/rpi-os-provisioning/hostname-set 2>/dev/null)"
+      register: reinstall_cloud_init
+      changed_when: false
+      failed_when: false
+
+    - name: Check cloud-init and the hostname
+      ansible.builtin.assert:
+        that:
+          - "'status: done' in reinstall_cloud_init.stdout"
+          - ('hostname=' ~ inventory_hostname) in reinstall_cloud_init.stdout_lines
+          - ('marker=' ~ inventory_hostname) in reinstall_cloud_init.stdout_lines
+        fail_msg: >-
+          installed, but cloud-init did not finish cleanly or the hostname is
+          wrong: {{ reinstall_cloud_init.stdout_lines | join('; ') }}
+        quiet: true
+
+    - name: Clean up the release on the netboot server
+      delegate_to: "{{ netboot_server_host }}"
+      become: true
+      become_user: "{{ netboot_owner }}"
+      ansible.builtin.file:
+        path: "{{ netboot_state_dir }}/claimed/{{ inventory_hostname }}"
+        state: absent
+
+    - name: Record the result
+      ansible.builtin.set_fact:
+        reinstall_result: "ok: reinstalled"
+
+  rescue:
+    - name: Record the error
+      ansible.builtin.set_fact:
+        reinstall_result: >-
+          FAILED: {{ (ansible_failed_result.stdout | default('') | trim)
+                     or (ansible_failed_result.results | default([]) | selectattr('failed', 'defined')
+                         | selectattr('failed') | map(attribute='msg') | join('; '))
+                     or (ansible_failed_result.msg | default('unknown error')) }}
+
+    - name: Withdraw the release
+      ansible.builtin.include_tasks: disarm.yml
+
+    - name: Stop starting new Pis
+      delegate_to: "{{ netboot_server_host }}"
+      delegate_facts: true
+      ansible.builtin.set_fact:
+        reinstall_failed: true
+
+    - name: Show the error
+      ansible.builtin.debug:
+        msg: "{{ reinstall_result }}"

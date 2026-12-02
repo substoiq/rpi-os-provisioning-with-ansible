@@ -1,0 +1,50 @@
+---
+# Show the netboot services, open releases and the last installation status
+# per Raspberry Pi.
+#
+#   ansible-playbook -i inventory/home.yml status.yml
+- name: Show the netboot status
+  hosts: netboot_server
+  gather_facts: false
+  roles:
+    - netboot_defaults
+  tasks:
+    - name: Read the status
+      ansible.builtin.shell: |
+        set -o pipefail
+        now=$(date +%s)
+        echo "Services:"
+        for unit in {{ netboot_units | join(' ') }}; do
+            printf '  %-28s %s\n' "$unit" "$(systemctl is-active "$unit" 2>/dev/null || true)"
+        done
+        echo "Open releases:"
+        found=false
+        for f in "{{ netboot_state_dir }}"/armed/*; do
+            [ -f "$f" ] || continue
+            found=true
+            expires="$(sed -n 's/^expires=//p' "$f")"
+            if [ "$now" -gt "$expires" ]; then
+                printf '  %-20s expired\n' "$(basename "$f")"
+            else
+                printf '  %-20s valid until %s\n' "$(basename "$f")" "$(date -d "@$expires" '+%H:%M')"
+            fi
+        done
+        [ "$found" = true ] || echo "  (none)"
+        echo "Last installation status:"
+        found=false
+        for f in "{{ netboot_state_dir }}"/status/*; do
+            [ -f "$f" ] || continue
+            found=true
+            read -r status ts msg <"$f" || true
+            printf '  %-20s %-8s %s  %s\n' "$(basename "$f")" "$status" "$(date -d "@$ts" '+%Y-%m-%d %H:%M')" "$msg"
+        done
+        [ "$found" = true ] || echo "  (none)"
+        echo "Status page (while the services run): {{ netboot_url }}/"
+      args:
+        executable: /bin/bash
+      register: netboot_status
+      changed_when: false
+
+    - name: Show the status
+      ansible.builtin.debug:
+        msg: "{{ netboot_status.stdout_lines }}"

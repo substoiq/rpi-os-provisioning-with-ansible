@@ -1,0 +1,12 @@
+# {{ ansible_managed }}
+[Unit]
+Description=rpi-os-provisioning netboot TFTP server (dnsmasq)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file={{ netboot_etc_dir }}/dnsmasq.conf
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,25 @@
+---
+# Refresh the HTTP content only: newest OS image and the cloud-init files.
+#
+#   ansible-playbook -i inventory/home.yml content.yml
+#   ansible-playbook -i inventory/home.yml content.yml --tags cloud-init
+- name: Refresh the image and the cloud-init files
+  hosts: netboot_server
+  roles:
+    - netboot_defaults
+  tasks:
+    - name: Prepare the OS image
+      ansible.builtin.include_role:
+        name: netboot_content
+        tasks_from: image.yml
+        apply:
+          tags: [image]
+      tags: [image]
+
+    - name: Render the cloud-init files
+      ansible.builtin.include_role:
+        name: netboot_content
+        tasks_from: cloud_init.yml
+        apply:
+          tags: [cloud-init]
+      tags: [cloud-init]

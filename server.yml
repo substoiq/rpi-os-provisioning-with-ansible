@@ -1,0 +1,18 @@
+---
+# Start, stop or show the netboot services (TFTP + HTTP).
+#
+#   ansible-playbook -i inventory/home.yml server.yml -e action=start
+#   ansible-playbook -i inventory/home.yml server.yml -e action=stop
+#   ansible-playbook -i inventory/home.yml server.yml -e action=status
+- name: Control the netboot services
+  hosts: netboot_server
+  gather_facts: false
+  roles:
+    - netboot_defaults
+  tasks:
+    - name: Start, stop or show the services
+      ansible.builtin.include_role:
+        name: netboot_server
+        tasks_from: services.yml
+      vars:
+        netboot_services_action: "{{ action | default('status') }}"

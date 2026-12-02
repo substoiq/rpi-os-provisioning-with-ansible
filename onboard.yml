@@ -1,0 +1,38 @@
+---
+# Onboard running Raspberry Pis for network installation. Once per Pi.
+# Sets the EEPROM per model (see roles/onboard/tasks/main.yml); a Pi reboots
+# once when its EEPROM changes. One Pi at a time; stops at the first error.
+#
+#   ansible-playbook -i inventory/home.yml onboard.yml -l rpi4-13
+#   ansible-playbook -i inventory/home.yml onboard.yml -l pi5_nodes -e confirm_count=4
+- name: Check the Pis
+  hosts: nodes
+  gather_facts: false
+  any_errors_fatal: true
+  roles:
+    - netboot_defaults
+  tasks:
+    - name: Check that the run is limited
+      ansible.builtin.include_role:
+        name: netboot_defaults
+        tasks_from: limit.yml
+
+    - name: Check the Pi before anything is changed
+      ansible.builtin.include_role:
+        name: node_checks
+
+    - name: Confirm
+      ansible.builtin.include_role:
+        name: netboot_defaults
+        tasks_from: confirm.yml
+      vars:
+        confirm_action: "Onboard for network installation (EEPROM; a Pi reboots when its EEPROM changes)"
+
+- name: Configure the EEPROM
+  hosts: nodes
+  gather_facts: false
+  serial: 1
+  max_fail_percentage: 0
+  roles:
+    - netboot_defaults
+    - onboard

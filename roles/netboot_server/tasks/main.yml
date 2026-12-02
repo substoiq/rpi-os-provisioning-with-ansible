@@ -1,0 +1,133 @@
+---
+# Set up the netboot server: packages, directories, the HTTP server program,
+# the dnsmasq (TFTP only) configuration and the two systemd services.
+# The services are NOT started at boot: reinstall.yml, arm.yml and server.yml
+# start and stop them, so the server only runs while you install.
+
+- name: Check that netboot_server_ip belongs to this machine
+  ansible.builtin.assert:
+    that:
+      - netboot_server_ip in ansible_facts['all_ipv4_addresses']
+    fail_msg: >-
+      netboot_server_ip ({{ netboot_server_ip }}) is not an address of
+      {{ inventory_hostname }} ({{ ansible_facts['all_ipv4_addresses'] | join(', ') }}).
+    quiet: true
+
+- name: Check the owner of the netboot files
+  ansible.builtin.assert:
+    that:
+      - netboot_owner | length > 0
+      - netboot_owner != 'root'
+    fail_msg: "netboot_owner must be a normal user, not root."
+    quiet: true
+
+- name: Install the packages
+  become: true
+  ansible.builtin.apt:
+    name:
+      - dnsmasq
+      - busybox-static
+      - cpio
+      - xz-utils
+      - gzip
+      - zstd
+      - kmod
+      - file
+      - python3
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+# The distribution's dnsmasq service would also start DNS; we run our own unit.
+- name: Disable the default dnsmasq service
+  become: true
+  ansible.builtin.systemd_service:
+    name: dnsmasq.service
+    enabled: false
+    state: stopped
+
+- name: Create the netboot directories
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ netboot_owner }}"
+    group: "{{ netboot_owner }}"
+    mode: "0755"
+  loop:
+    - "{{ netboot_root }}"
+    - "{{ netboot_tftp_dir }}"
+    - "{{ netboot_tftp_dir }}/{{ netboot_tftp_subdir }}"
+    - "{{ netboot_http_dir }}"
+    - "{{ netboot_http_dir }}/image"
+    - "{{ netboot_http_dir }}/cloud-init"
+    - "{{ netboot_cache_dir }}"
+    - "{{ netboot_state_dir }}"
+    - "{{ netboot_state_dir }}/armed"
+    - "{{ netboot_state_dir }}/claimed"
+    - "{{ netboot_state_dir }}/status"
+
+- name: Create the program and configuration directories
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ netboot_lib_dir }}"
+    - "{{ netboot_etc_dir }}"
+
+- name: Install the netboot HTTP server
+  become: true
+  ansible.builtin.copy:
+    src: netboot-http.py
+    dest: "{{ netboot_lib_dir }}/netboot-http.py"
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart running netboot services
+
+- name: Find the network of netboot_server_ip (for proxy-DHCP)
+  ansible.builtin.shell: |
+    set -o pipefail
+    cidr="$(ip -o -f inet addr show | awk -v ip="{{ netboot_server_ip }}" '$4 ~ "^"ip"/" { print $4; exit }')"
+    python3 -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network.network_address)' "$cidr"
+  args:
+    executable: /bin/bash
+  register: netboot_proxy_network
+  changed_when: false
+  when: netboot_proxy_dhcp | bool
+
+- name: Write the dnsmasq configuration (TFTP only)
+  become: true
+  ansible.builtin.template:
+    src: dnsmasq.conf.j2
+    dest: "{{ netboot_etc_dir }}/dnsmasq.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart running netboot services
+
+- name: Install the systemd services
+  become: true
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ netboot_units }}"
+  notify:
+    - Reload systemd
+    - Restart running netboot services
+
+# Started only while installing (reinstall.yml, arm.yml, server.yml).
+- name: Do not start the netboot services at boot
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: false
+    daemon_reload: true
+  loop: "{{ netboot_units }}"

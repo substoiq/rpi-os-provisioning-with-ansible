@@ -1,0 +1,101 @@
+---
+# Build the network installer (busybox initramfs + kernel + firmware) in the
+# TFTP tree. The build script runs only when something changed: the kernel
+# versions on the netboot server, the installer files, the netboot URL or the
+# script itself. Force a build with -e netboot_installer_force=true.
+
+- name: Create the installer source directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ netboot_lib_dir }}/installer"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the build script
+  become: true
+  ansible.builtin.copy:
+    src: build-installer.sh
+    dest: "{{ netboot_lib_dir }}/build-installer.sh"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the installer files
+  become: true
+  ansible.builtin.copy:
+    src: "installer/{{ item.name }}"
+    dest: "{{ netboot_lib_dir }}/installer/{{ item.name }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - name: init
+      mode: "0755"
+    - name: installer-lib.sh
+      mode: "0644"
+    - name: udhcpc.script
+      mode: "0755"
+
+- name: Find the installed kernel versions
+  ansible.builtin.find:
+    paths: /lib/modules
+    file_type: directory
+    patterns:
+      - "*-rpi-v8"
+      - "*-rpi-2712"
+  register: netboot_kernel_dirs
+
+- name: Checksum the installer sources
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    checksum_algorithm: sha256
+  loop:
+    - "{{ netboot_lib_dir }}/build-installer.sh"
+    - "{{ netboot_lib_dir }}/installer/init"
+    - "{{ netboot_lib_dir }}/installer/installer-lib.sh"
+    - "{{ netboot_lib_dir }}/installer/udhcpc.script"
+  register: netboot_installer_sources
+
+- name: Describe the wanted build
+  ansible.builtin.set_fact:
+    netboot_installer_stamp: |
+      url={{ netboot_url }}
+      kernels={{ netboot_kernel_dirs.files | map(attribute='path') | map('basename') | sort | join(' ') }}
+      sources={{ netboot_installer_sources.results | map(attribute='stat.checksum') | join(' ') }}
+
+- name: Read the description of the current build
+  ansible.builtin.slurp:
+    src: "{{ netboot_tftp_dir }}/{{ netboot_tftp_subdir }}/.build-stamp"
+  register: netboot_installer_current
+  failed_when: false
+
+- name: Build the installer (takes a minute)
+  become: true
+  ansible.builtin.command: "{{ netboot_lib_dir }}/build-installer.sh"
+  environment:
+    OUT_DIR: "{{ netboot_tftp_dir }}/{{ netboot_tftp_subdir }}"
+    NETBOOT_URL: "{{ netboot_url }}"
+    INSTALLER_SRC: "{{ netboot_lib_dir }}/installer"
+  register: netboot_installer_build
+  changed_when: true
+  when: >-
+    netboot_installer_force | bool
+    or netboot_installer_current.content is not defined
+    or (netboot_installer_current.content | b64decode) != netboot_installer_stamp
+
+- name: Show the build result
+  ansible.builtin.debug:
+    msg: "{{ netboot_installer_build.stdout_lines + netboot_installer_build.stderr_lines }}"
+  when: netboot_installer_build is not skipped
+
+- name: Record the description of the build
+  become: true
+  ansible.builtin.copy:
+    dest: "{{ netboot_tftp_dir }}/{{ netboot_tftp_subdir }}/.build-stamp"
+    content: "{{ netboot_installer_stamp }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: netboot_installer_build is not skipped

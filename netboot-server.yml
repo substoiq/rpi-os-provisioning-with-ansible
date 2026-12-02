@@ -1,0 +1,21 @@
+---
+# Set up (or update) the netboot server: packages, directories, services,
+# OS image, cloud-init files and the network installer. Safe to run again:
+# only what changed is done again.
+#
+#   ansible-playbook -i inventory/home.yml netboot-server.yml
+- name: Set up the netboot server
+  hosts: netboot_server
+  roles:
+    - netboot_defaults
+    - netboot_server
+    - netboot_content
+    - netboot_installer
+  post_tasks:
+    - name: Show the next steps
+      ansible.builtin.debug:
+        msg:
+          - "Netboot server ready. The services are stopped until you install."
+          - "Once per Pi: ansible-playbook -i <inventory> onboard.yml -l <host>"
+          - "Reinstall:   ansible-playbook -i <inventory> reinstall.yml -l <host>"
+          - "Status page while the services run: {{ netboot_url }}/"

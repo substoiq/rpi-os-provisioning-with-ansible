@@ -1,0 +1,70 @@
+---
+# Configure the EEPROM of a running Pi for network boot (route B), keeping
+# all other bootloader settings:
+#   Pi 4: BOOT_ORDER=0xf241   SD card -> USB -> network -> retry
+#   Pi 5: BOOT_ORDER=0xf261   SD card -> NVMe -> network -> retry
+#         PCIE_PROBE=1        also probe non-HAT+ PCIe boards
+#   both: TFTP_IP=<netboot_server_ip>, TFTP_PREFIX=1,
+#         TFTP_PREFIX_STR=rpi-installer/
+# A normally running Pi keeps booting from its SSD: network boot is only used
+# when the SSD is not bootable. Nothing happens when the EEPROM is already
+# configured.
+
+- name: Read the EEPROM configuration
+  ansible.builtin.include_role:
+    name: node_checks
+    tasks_from: eeprom.yml
+  vars:
+    node_checks_eeprom_assert: false
+
+- name: Show the EEPROM state
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'EEPROM already configured.' if node_eeprom_missing | length == 0
+         else 'EEPROM settings to change: ' ~ (node_eeprom_missing | join(', ')) }}
+
+- name: Configure the EEPROM
+  when: node_eeprom_missing | length > 0
+  block:
+    - name: Create a temporary file for the new configuration
+      ansible.builtin.tempfile:
+        state: file
+        suffix: .eeprom.conf
+      register: onboard_eeprom_file
+
+    - name: Write the new EEPROM configuration
+      ansible.builtin.copy:
+        dest: "{{ onboard_eeprom_file.path }}"
+        content: >-
+          {{ node_eeprom_config.stdout
+             | eeprom_merge(eeprom_model_settings[node_family] | combine(eeprom_common_settings)) }}
+        mode: "0644"
+
+    # rpi-eeprom-config --apply writes the configuration into the newest
+    # EEPROM image installed on the node, so the bootloader is updated too
+    # (the Pi 5 needs a bootloader from June 2024 or newer to boot from NVMe
+    # behind a PCIe switch).
+    - name: Stage the EEPROM update
+      become: true
+      ansible.builtin.command: rpi-eeprom-config --apply {{ onboard_eeprom_file.path }}
+      changed_when: true
+
+    - name: Remove the temporary file
+      ansible.builtin.file:
+        path: "{{ onboard_eeprom_file.path }}"
+        state: absent
+
+    - name: Reboot to apply the EEPROM update
+      become: true
+      ansible.builtin.reboot:
+        reboot_timeout: 300
+        msg: "Applying the EEPROM configuration for network boot"
+
+    - name: Check the active EEPROM configuration after the reboot
+      ansible.builtin.include_role:
+        name: node_checks
+        tasks_from: eeprom.yml
+
+    - name: Report the result
+      ansible.builtin.debug:
+        msg: "EEPROM configured for network boot ({{ node_family }})."

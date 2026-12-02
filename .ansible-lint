@@ -1,0 +1,9 @@
+---
+profile: production
+exclude_paths:
+  - inventory/
+  - tests/
+skip_list:
+  # The play names are written for people; one variable name prefix per role
+  # would make the shared netboot_* and provision_* settings awkward.
+  - var-naming[no-role-prefix]

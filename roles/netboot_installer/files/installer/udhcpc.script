@@ -1,0 +1,30 @@
+#!/bin/sh
+# udhcpc event script for the installer. Configures eth0 and stores the
+# hostname from DHCP option 12 in /tmp/dhcp.env.
+# udhcpc passes interface, ip, subnet, router, dns and hostname as variables.
+# shellcheck disable=SC2154
+
+case "$1" in
+    deconfig)
+        ifconfig "$interface" 0.0.0.0
+        ;;
+    bound|renew)
+        ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}"
+        if [ -n "$router" ]; then
+            while route del default gw 0.0.0.0 dev "$interface" 2>/dev/null; do :; done
+            for gw in $router; do
+                route add default gw "$gw" dev "$interface"
+                break
+            done
+        fi
+        : >/etc/resolv.conf
+        for d in $dns; do
+            echo "nameserver $d" >>/etc/resolv.conf
+        done
+        {
+            echo "ip=$ip"
+            echo "hostname=${hostname:-}"
+        } >/tmp/dhcp.env
+        ;;
+esac
+exit 0

@@ -1,0 +1,16 @@
+[Unit]
+Description=Set the hostname from DHCP on first boot (rpi-os-provisioning)
+Wants=network-online.target
+After=network-online.target NetworkManager.service
+ConditionPathExists=!/var/lib/rpi-os-provisioning/hostname-set
+
+[Service]
+Type=oneshot
+Environment=NET_INTERFACE={{ provision_net_interface }}
+Environment=HOSTNAME_WAIT_SECONDS={{ provision_hostname_wait_seconds }}
+ExecStart=/usr/local/sbin/provision-hostname
+StandardOutput=journal+console
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target

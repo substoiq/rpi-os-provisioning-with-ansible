@@ -1,0 +1,154 @@
+#!/bin/busybox sh
+# Installer for route B. Runs as PID 1 from the installer initramfs that the
+# Raspberry Pi loads over TFTP when its USB SSD is not bootable.
+#
+# Steps:
+#   1. DHCP on eth0; the DHCP server must send the hostname (option 12).
+#   2. Claim the release on the netboot server (one-shot, see arm.yml).
+#   3. Find the target disk: exactly one USB disk on a Pi 4, exactly one
+#      NVMe disk on a Pi 5 (never an SD card or any other disk).
+#   4. Stream the image to the disk and verify it with SHA-256.
+#   5. Copy the cloud-init files to the boot partition (Pi 5: also make sure
+#      config.txt enables the external PCIe connector).
+#   6. Report "done" and reboot; the Pi now boots from the SSD.
+# Unknown Pi, no release or any error: show a message and power off.
+
+/bin/busybox mkdir -p /proc /sys /dev /tmp /mnt /etc /run
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+
+set -o pipefail 2>/dev/null || true
+
+# shellcheck source=/dev/null
+. /etc/installer.conf
+# shellcheck source=installer-lib.sh
+. /lib/installer-lib.sh
+
+HOST=""
+CLAIMED=false
+
+report() { # report <status> <message>
+    [ "$CLAIMED" = "true" ] || return 0
+    wget -q -O /dev/null "$NETBOOT_URL/api/report?host=$HOST&status=$1&msg=$(url_msg "$2")" 2>/dev/null || true
+}
+
+stop_here() { # stop_here <title> <message>
+    banner "$1"
+    say "$2"
+    say "The Raspberry Pi powers off in 30 seconds."
+    sleep 30
+    poweroff -f
+}
+
+fail() {
+    report failed "$*"
+    stop_here "INSTALLATION FAILED" "$*"
+}
+
+load_modules() {
+    [ -f /lib/modules/modules.order ] || return 0
+    while read -r mod; do
+        [ -n "$mod" ] && insmod "/lib/modules/$mod" 2>/dev/null || true
+    done </lib/modules/modules.order
+}
+
+start_network() {
+    ip link set lo up
+    ip link set "$NET_IF" up
+    # -O hostname: request DHCP option 12 (the DHCP server only sends the
+    # hostname when the client asks for it).
+    udhcpc -i "$NET_IF" -O hostname -s /lib/udhcpc.script -n -q -t 10 -T 3 >/dev/null 2>&1
+}
+
+main() {
+    banner "rpi-os-provisioning: network installer"
+    load_modules
+    FAMILY="$(board_family)"
+    [ "$FAMILY" != "unknown" ] || stop_here "UNSUPPORTED BOARD" "Only Raspberry Pi 4 and Raspberry Pi 5 are supported."
+    say "Board: $FAMILY"
+
+    say "Requesting an IP address and hostname via DHCP on $NET_IF ..."
+    start_network || stop_here "NO NETWORK" "No DHCP answer on $NET_IF."
+    MAC="$(cat "/sys/class/net/$NET_IF/address" 2>/dev/null || echo unknown)"
+
+    HOST="$(normalise_hostname "$(read_dhcp_hostname)")"
+    if [ -z "$HOST" ] || ! valid_hostname "$HOST"; then
+        stop_here "UNKNOWN RASPBERRY PI" "No hostname from the DHCP server for MAC $MAC. Add a static DHCP mapping with a hostname."
+    fi
+    say "Hostname from DHCP: $HOST (MAC $MAC)"
+
+    say "Checking the release on $NETBOOT_URL ..."
+    if ! wget -q -O /tmp/claim "$NETBOOT_URL/api/claim?host=$HOST&mac=$MAC" 2>/dev/null \
+        || ! grep -qx OK /tmp/claim; then
+        stop_here "NOT RELEASED" "$HOST is not released for installation. Release it first: ansible-playbook arm.yml -l $HOST"
+    fi
+    CLAIMED=true
+    say "Release accepted."
+
+    if [ "$FAMILY" = "pi5" ]; then KIND="NVMe"; else KIND="USB"; fi
+    say "Looking for the $KIND SSD ..."
+    DISK=""
+    tries=0
+    while [ "$tries" -lt 30 ]; do
+        DISK="$(find_target_disk "$FAMILY")"
+        rc=$?
+        [ "$rc" -eq 2 ] && fail "More than one $KIND disk found. Exactly one is allowed."
+        [ -n "$DISK" ] && break
+        tries=$((tries + 1))
+        sleep 1
+    done
+    [ -n "$DISK" ] || fail "No $KIND disk found."
+    say "Target disk: /dev/$DISK ($(disk_size_bytes "$DISK") bytes)"
+
+    wget -q -O /tmp/image.meta "$NETBOOT_URL/files/image/image.meta" || fail "Cannot download image.meta."
+    SIZE="$(meta_value /tmp/image.meta size)"
+    SHA="$(meta_value /tmp/image.meta sha256)"
+    NAME="$(meta_value /tmp/image.meta name)"
+    [ -n "$SIZE" ] && [ -n "$SHA" ] || fail "image.meta is incomplete."
+    [ "$(disk_size_bytes "$DISK")" -ge "$SIZE" ] || fail "/dev/$DISK is smaller than the image."
+
+    report writing "image $NAME to /dev/$DISK"
+    say "Writing $NAME to /dev/$DISK (several minutes) ..."
+    wget -q -O - "$NETBOOT_URL/files/image/current.img.xz" | unxz -c | dd of="/dev/$DISK" bs=4M 2>/tmp/dd.log \
+        || fail "Writing the image failed: $(tail -n 1 /tmp/dd.log)"
+    sync
+
+    say "Verifying the written image (SHA-256) ..."
+    written="$(head -c "$SIZE" "/dev/$DISK" | sha256sum | cut -d' ' -f1)"
+    [ "$written" = "$SHA" ] || fail "Verification failed: SHA-256 of /dev/$DISK does not match the image."
+    report written "verified"
+
+    say "Installing the cloud-init files ..."
+    blockdev --rereadpt "/dev/$DISK" 2>/dev/null || true
+    part="$(partition_path "$DISK" 1)"
+    tries=0
+    while [ ! -b "$part" ] && [ "$tries" -lt 10 ]; do
+        mdev -s 2>/dev/null || true
+        tries=$((tries + 1))
+        sleep 1
+    done
+    [ -b "$part" ] || fail "Boot partition $part not found after writing."
+    mount -t vfat "$part" /mnt || fail "Cannot mount the boot partition $part."
+    [ -f /mnt/config.txt ] || { umount /mnt; fail "$part is not a Raspberry Pi boot partition."; }
+    for f in user-data meta-data network-config; do
+        wget -q -O "/mnt/$f" "$NETBOOT_URL/files/cloud-init/$f" || { umount /mnt; fail "Cannot download cloud-init file $f."; }
+    done
+    if [ "$FAMILY" = "pi5" ]; then
+        ensure_pciex1 /mnt/config.txt || { umount /mnt; fail "Cannot update config.txt for PCIe."; }
+    fi
+    sync
+    umount /mnt
+
+    report "done" "installed $NAME"
+    banner "INSTALLATION COMPLETE: $HOST"
+    say "Rebooting from the SSD in 5 seconds."
+    sleep 5
+    reboot -f
+}
+
+main
+# main never returns; make sure PID 1 does not exit.
+poweroff -f

@@ -1,0 +1,64 @@
+---
+# Example inventory. Make your own copy and fill it in:
+#   cp inventory/example.yml inventory/home.yml
+# Everything in inventory/ except this file is ignored by git, so your user
+# name, host names, IP addresses and password hash stay on your own computer.
+#
+# The group names are fixed:
+#   netboot_server   exactly one Raspberry Pi: the netboot server
+#   pi4_nodes        Raspberry Pi 4 nodes, booting from a USB SSD
+#   pi5_nodes        Raspberry Pi 5 nodes, booting from an NVMe SSD
+#   nodes            parent group of pi4_nodes and pi5_nodes
+#
+# Every node name MUST be the hostname that the DHCP server (pfSense) gives
+# to that Pi: the playbooks compare it with the real hostname of the Pi.
+all:
+  vars:
+    # SSH user on all Pis. Also the account that is created on reinstalled
+    # Pis (provision_user), so Ansible can log in again afterwards.
+    ansible_user: pi-admin
+
+    # Fixed IP address of the netboot server. Required.
+    netboot_server_ip: "192.168.100.5"
+
+    # Public SSH keys for the installed Pis (at least one key in total).
+    # Files are read on your Mac; key lines can also be written here.
+    provision_ssh_public_key_files:
+      - ~/.ssh/id_rsa.pub
+    # provision_ssh_public_keys:
+    #   - "ssh-ed25519 AAAA... me@laptop"
+
+    # Optional password hash for console login and sudo (openssl passwd -6).
+    # Empty = SSH key only. Use single quotes: the hash contains '$'.
+    # provision_password_hash: '$6$...'
+
+    # Optional settings, shown with their default value. Any other default
+    # from roles/netboot_defaults/defaults/main.yml can be set here as well.
+    # provision_sudo_nopasswd: true
+    # provision_timezone: Europe/Amsterdam
+    # provision_locale: en_US.UTF-8
+    # provision_keyboard_layout: us
+    # netboot_http_port: 8090
+    # netboot_root: /srv/rpi-netboot
+    # netboot_arm_ttl_minutes: 30
+    # netboot_install_timeout_minutes: 30
+    # netboot_stop_services_after: true
+    # netboot_proxy_dhcp: false
+
+  children:
+    netboot_server:
+      hosts:
+        rpi4-05:
+          ansible_host: 192.168.100.5
+    nodes:
+      children:
+        pi4_nodes:
+          hosts:
+            k8s-ctl:
+              ansible_host: 192.168.100.10
+            k8s-node-01:
+              ansible_host: 192.168.100.11
+        pi5_nodes:
+          hosts:
+            k8s-node-02:
+              ansible_host: 192.168.100.12

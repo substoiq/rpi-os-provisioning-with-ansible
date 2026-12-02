@@ -1,0 +1,27 @@
+---
+# Start the netboot services (run once, delegated to the netboot server) and
+# remember whether they were already running, so they can be stopped
+# afterwards only when this run started them.
+- name: Read the state of the netboot services
+  delegate_to: "{{ netboot_server_host }}"
+  run_once: true
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+  register: reinstall_units_before
+  loop: "{{ netboot_units }}"
+
+- name: Remember the state of the netboot services
+  delegate_to: "{{ netboot_server_host }}"
+  delegate_facts: true
+  run_once: true
+  ansible.builtin.set_fact:
+    netboot_services_were_running: "{{ reinstall_units_before.results | map(attribute='status.ActiveState') | unique == ['active'] }}"
+
+- name: Start the netboot services
+  delegate_to: "{{ netboot_server_host }}"
+  run_once: true
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: started
+  loop: "{{ netboot_units }}"

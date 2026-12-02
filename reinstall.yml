@@ -1,0 +1,104 @@
+---
+# Reinstall running Raspberry Pis over the network (route B).
+#
+#   ansible-playbook -i inventory/home.yml reinstall.yml -l rpi4-13
+#   ansible-playbook -i inventory/home.yml reinstall.yml -l rpi4-13 -e confirm_count=1
+#   ansible-playbook -i inventory/home.yml reinstall.yml -l pi4_nodes -e reinstall_parallel=4
+#
+# Before anything is changed, every Pi is checked (see roles/node_checks) and
+# the netboot server must have the image and the installer. Then you confirm
+# by typing the number of Pis, or with -e confirm_count=<number of Pis>.
+# The netboot services are started and, after a successful run, stopped again
+# (when this run started them).
+#
+# Default: one Pi at a time. -e reinstall_parallel=N runs N Pis at the same
+# time. After an error no new Pi is started; running installations finish.
+
+- name: Check before anything is changed
+  hosts: nodes
+  gather_facts: false
+  any_errors_fatal: true
+  roles:
+    - netboot_defaults
+  tasks:
+    - name: Check that the run is limited
+      ansible.builtin.include_role:
+        name: netboot_defaults
+        tasks_from: limit.yml
+
+    - name: Check the netboot server
+      ansible.builtin.include_role:
+        name: reinstall
+        tasks_from: server_check.yml
+
+    - name: Check the Pi
+      ansible.builtin.include_role:
+        name: node_checks
+      vars:
+        node_checks_eeprom: true
+
+    - name: Confirm
+      ansible.builtin.include_role:
+        name: netboot_defaults
+        tasks_from: confirm.yml
+      vars:
+        confirm_action: "REINSTALL (ALL DATA on the SSD is erased; parallel: {{ reinstall_parallel }})"
+
+    - name: Start the netboot services
+      ansible.builtin.include_role:
+        name: reinstall
+        tasks_from: services.yml
+
+- name: Reinstall
+  hosts: nodes
+  gather_facts: false
+  serial: "{{ reinstall_parallel | default(1) | int }}"
+  roles:
+    - netboot_defaults
+  tasks:
+    - name: Reinstall this Pi
+      ansible.builtin.include_role:
+        name: reinstall
+
+- name: Summary
+  hosts: nodes
+  gather_facts: false
+  roles:
+    - netboot_defaults
+  tasks:
+    - name: Collect the results
+      ansible.builtin.set_fact:
+        reinstall_summary: >-
+          {{ ansible_play_hosts_all
+             | map('extract', hostvars, 'reinstall_result')
+             | map('default', 'skipped (not started)')
+             | list }}
+      run_once: true
+
+    - name: Show the results
+      ansible.builtin.debug:
+        msg: "{{ ansible_play_hosts_all | zip(reinstall_summary) | map('join', ': ') | list }}"
+      run_once: true
+
+    - name: Stop the netboot services
+      delegate_to: "{{ netboot_server_host }}"
+      run_once: true
+      become: true
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: stopped
+      loop: "{{ netboot_units }}"
+      when:
+        - reinstall_summary | reject('match', 'ok') | list | length == 0
+        - netboot_stop_services_after | bool
+        - not hostvars[netboot_server_host]['netboot_services_were_running'] | default(false) | bool
+
+    - name: Report failures
+      ansible.builtin.fail:
+        msg: >-
+          Not every Pi was reinstalled. The netboot services keep running, so
+          a Pi with an erased SSD can be installed: release it again with
+          arm.yml and power-cycle it. Stop the services afterwards with
+          server.yml -e action=stop.
+      run_once: true
+      when: reinstall_summary | reject('match', 'ok') | list | length > 0

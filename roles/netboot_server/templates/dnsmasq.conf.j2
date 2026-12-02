@@ -1,0 +1,12 @@
+# {{ ansible_managed }}
+# TFTP only: DNS is off (port=0); DHCP stays with the network's DHCP server.
+port=0
+enable-tftp
+tftp-root={{ netboot_tftp_dir }}
+log-facility=-
+{% if netboot_proxy_dhcp | bool %}
+# Fallback: proxy-DHCP with option 43 for Raspberry Pi network boot.
+dhcp-range={{ netboot_proxy_network.stdout | trim }},proxy
+pxe-service=0,"Raspberry Pi Boot"
+log-dhcp
+{% endif %}

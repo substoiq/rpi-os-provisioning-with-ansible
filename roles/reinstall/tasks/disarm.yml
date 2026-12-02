@@ -1,0 +1,8 @@
+---
+- name: Withdraw the release
+  delegate_to: "{{ netboot_server_host }}"
+  become: true
+  become_user: "{{ netboot_owner }}"
+  ansible.builtin.file:
+    path: "{{ netboot_state_dir }}/armed/{{ inventory_hostname }}"
+    state: absent

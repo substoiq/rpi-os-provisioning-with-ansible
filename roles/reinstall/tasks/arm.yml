@@ -1,0 +1,17 @@
+---
+# Release (arm) this Pi on the netboot server: one-shot, valid for
+# netboot_arm_ttl_minutes. The installer consumes it when it starts.
+- name: Release for network installation
+  delegate_to: "{{ netboot_server_host }}"
+  become: true
+  become_user: "{{ netboot_owner }}"
+  ansible.builtin.shell: |
+    set -e
+    state="{{ netboot_state_dir }}"
+    rm -f "$state/claimed/{{ inventory_hostname }}" "$state/status/{{ inventory_hostname }}"
+    expires=$(( $(date +%s) + {{ netboot_arm_ttl_minutes | int }} * 60 ))
+    printf 'expires=%s\n' "$expires" >"$state/armed/{{ inventory_hostname }}.tmp"
+    mv "$state/armed/{{ inventory_hostname }}.tmp" "$state/armed/{{ inventory_hostname }}"
+    date -d "@$expires" '+%H:%M'
+  register: reinstall_armed
+  changed_when: true

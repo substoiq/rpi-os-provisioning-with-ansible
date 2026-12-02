@@ -1,0 +1,38 @@
+---
+# Start, stop or show the netboot services.
+#   netboot_services_action: start | stop | status
+- name: Check the action
+  ansible.builtin.assert:
+    that:
+      - netboot_services_action in ['start', 'stop', 'status']
+    fail_msg: "Use -e action=start, -e action=stop or -e action=status."
+    quiet: true
+
+- name: Start the netboot services
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: started
+  loop: "{{ netboot_units }}"
+  when: netboot_services_action == 'start'
+
+- name: Stop the netboot services
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: stopped
+  loop: "{{ netboot_units }}"
+  when: netboot_services_action == 'stop'
+
+- name: Read the state of the netboot services
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+  register: netboot_unit_state
+  loop: "{{ netboot_units }}"
+
+- name: Show the state of the netboot services
+  ansible.builtin.debug:
+    msg: >-
+      {{ netboot_unit_state.results | map(attribute='item')
+         | zip(netboot_unit_state.results | map(attribute='status.ActiveState'))
+         | map('join', ': ') | list }}

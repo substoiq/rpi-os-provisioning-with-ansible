@@ -1,0 +1,172 @@
+---
+# Offline Ansible tests, run by tests/run-tests.sh:
+#   ansible-playbook -i localhost, -c local tests/ansible-tests.yml -e test_work=/tmp/x
+- name: Offline tests
+  hosts: localhost
+  gather_facts: false
+  vars:
+    ansible_become: false
+    test_key_file: "{{ test_work }}/key.pub"
+    eeprom_current: |
+      [all]
+      BOOT_UART=1
+      BOOT_ORDER=0xf41
+      [gpio8=0]
+      BOOT_ORDER=0x1
+  vars_files:
+    - ../roles/netboot_defaults/defaults/main.yml
+  tasks:
+    # --- ssh_key_lines -------------------------------------------------------
+    - name: Merge SSH keys
+      ansible.builtin.set_fact:
+        test_keys: "{{ test_key_sources | ssh_key_lines }}"
+      vars:
+        test_key_sources:
+          - |
+            # comment
+            ssh-ed25519 AAAAkey1 a@b
+
+            ssh-rsa AAAAkey2 c@d
+          - ssh-ed25519 AAAAkey1 other-comment
+          - ecdsa-sha2-nistp256 AAAAkey3
+
+    - name: Check merged SSH keys
+      ansible.builtin.assert:
+        that:
+          - test_keys == ['ssh-ed25519 AAAAkey1 a@b', 'ssh-rsa AAAAkey2 c@d', 'ecdsa-sha2-nistp256 AAAAkey3']
+
+    - name: A private key is refused
+      ansible.builtin.set_fact:
+        test_bad: "{{ ['-----BEGIN OPENSSH PRIVATE KEY-----'] | ssh_key_lines }}"
+      register: test_bad_result
+      ignore_errors: true
+
+    - name: Check that the private key was refused
+      ansible.builtin.assert:
+        that:
+          - test_bad_result is failed
+
+    # --- EEPROM filters ------------------------------------------------------
+    - name: Merge the EEPROM configuration for a Pi 5
+      ansible.builtin.set_fact:
+        test_expected: "{{ eeprom_model_settings['pi5'] | combine(eeprom_common_settings) }}"
+        test_merged: >-
+          {{ eeprom_current | eeprom_merge(eeprom_model_settings['pi5']
+             | combine(eeprom_common_settings)) }}
+      vars:
+        netboot_server_ip: 192.0.2.5
+
+    - name: Check the merged EEPROM configuration
+      ansible.builtin.assert:
+        that:
+          - test_merged.splitlines()[0:5] == ['BOOT_ORDER=0xf261', 'PCIE_PROBE=1', 'TFTP_IP=192.0.2.5',
+                                              'TFTP_PREFIX=1', 'TFTP_PREFIX_STR=rpi-installer/']
+          - test_merged.splitlines()[5:] == ['[all]', 'BOOT_UART=1', '[gpio8=0]']
+          - test_merged | eeprom_missing(test_expected) == []
+          - eeprom_current | eeprom_missing(test_expected) | length == 5
+          - "'BOOT_ORDER=0xF261\nPCIE_PROBE=1\nTFTP_IP=192.0.2.5\nTFTP_PREFIX=1\nTFTP_PREFIX_STR=rpi-installer/'
+             | eeprom_missing(test_expected) == []"
+          - "'BOOT_ORDER=0xf261\n[x]\nBOOT_ORDER=0xf41' | eeprom_missing({'BOOT_ORDER': '0xf261'}) == ['BOOT_ORDER']"
+          - "'BOOT_UART=1' | eeprom_merge({'BOOT_ORDER': '0xf241'}) == 'BOOT_UART=1\nBOOT_ORDER=0xf241\n'"
+      vars:
+        netboot_server_ip: 192.0.2.5
+
+    # --- Node fact parsing (same expression as roles/node_checks) ------------
+    - name: Parse node facts
+      ansible.builtin.set_fact:
+        test_facts: >-
+          {{ dict(test_raw.stdout_lines | select('search', '=')
+                  | map('regex_search', '^([^=]*)=(.*)$', '\1', '\2')) }}
+      vars:
+        test_raw:
+          stdout_lines:
+            - hostname=rpi5-37
+            - model=Raspberry Pi 5 Model B Rev 1.0
+            - rootdisk=nvme0n1
+            - tran=nvme
+            - sudo=yes
+            - tricky=a=b
+
+    - name: Check parsed node facts
+      ansible.builtin.assert:
+        that:
+          - test_facts.hostname == 'rpi5-37'
+          - test_facts.model is match('Raspberry Pi 5')
+          - test_facts.rootdisk == 'nvme0n1'
+          - test_facts.tricky == 'a=b'
+
+    # --- Cloud-init rendering ------------------------------------------------
+    - name: Create the test directories
+      ansible.builtin.file:
+        path: "{{ test_work }}/http/cloud-init"
+        state: directory
+        mode: "0755"
+
+    - name: Create a test key file
+      ansible.builtin.copy:
+        dest: "{{ test_key_file }}"
+        content: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOnly test@example\n"
+        mode: "0644"
+
+    - name: Render the cloud-init files
+      ansible.builtin.include_role:
+        name: netboot_content
+        tasks_from: cloud_init.yml
+      vars:
+        netboot_http_dir: "{{ test_work }}/http"
+        netboot_owner: "{{ lookup('ansible.builtin.env', 'USER') | default(omit, true) }}"
+        provision_user: testuser
+        provision_ssh_public_key_files:
+          - "{{ test_key_file }}"
+          - /nonexistent/key.pub
+        provision_ssh_public_keys:
+          - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOnly duplicate"
+          - "ssh-rsa AAAAB3NzaSecond second@example"
+        provision_password_hash: '$6$salt$hash'
+
+    - name: Read the rendered files
+      ansible.builtin.set_fact:
+        test_user_data: "{{ lookup('ansible.builtin.file', test_work ~ '/http/cloud-init/user-data') }}"
+        test_meta_data: "{{ lookup('ansible.builtin.file', test_work ~ '/http/cloud-init/meta-data') }}"
+        test_network: "{{ lookup('ansible.builtin.file', test_work ~ '/http/cloud-init/network-config') | from_yaml }}"
+
+    - name: Parse user-data
+      ansible.builtin.set_fact:
+        test_ud: "{{ test_user_data | from_yaml }}"
+
+    - name: Check the rendered cloud-init files
+      ansible.builtin.assert:
+        that:
+          - test_user_data.startswith('#cloud-config\n')
+          - test_ud.users[0].name == 'testuser'
+          - test_ud.users[0].sudo == 'ALL=(ALL) NOPASSWD:ALL'
+          - test_ud.users[0].lock_passwd == false
+          - test_ud.users[0].hashed_passwd == '$6$salt$hash'
+          - test_ud.users[0].ssh_authorized_keys | length == 2
+          - test_ud.preserve_hostname == true
+          - test_ud.write_files[0].content | b64decode
+            == lookup('ansible.builtin.file', playbook_dir ~ '/../roles/netboot_content/files/provision-hostname.sh', rstrip=false)
+          - "'Environment=NET_INTERFACE=eth0' in (test_ud.write_files[1].content | b64decode)"
+          - test_user_data is not search('[{][{]')
+          - test_meta_data is search('instance-id: rpi-os-provisioning-[0-9a-f]{16}')
+          - test_network.network.ethernets.eth0.dhcp4 == true
+
+    - name: Render again (must be unchanged, same instance-id)
+      ansible.builtin.include_role:
+        name: netboot_content
+        tasks_from: cloud_init.yml
+      vars:
+        netboot_http_dir: "{{ test_work }}/http"
+        netboot_owner: "{{ lookup('ansible.builtin.env', 'USER') | default(omit, true) }}"
+        provision_user: testuser
+        provision_ssh_public_key_files:
+          - "{{ test_key_file }}"
+        provision_ssh_public_keys:
+          - "ssh-rsa AAAAB3NzaSecond second@example"
+        provision_password_hash: '$6$salt$hash'
+
+    - name: Check that the second rendering is identical
+      ansible.builtin.assert:
+        that:
+          - lookup('ansible.builtin.file', test_work ~ '/http/cloud-init/meta-data') == test_meta_data
+          - lookup('ansible.builtin.file', test_work ~ '/http/cloud-init/user-data') == test_user_data

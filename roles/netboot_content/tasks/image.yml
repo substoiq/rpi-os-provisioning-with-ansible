@@ -1,0 +1,105 @@
+---
+# Download the newest Raspberry Pi OS Lite 64-bit image on the netboot server,
+# verify its SHA-256 and publish it with image.meta (size and SHA-256 of the
+# UNCOMPRESSED image; the installer uses them to verify what it wrote).
+
+- name: Find the newest image
+  ansible.builtin.uri:
+    url: "{{ netboot_image_url }}"
+    method: HEAD
+    follow_redirects: all
+  register: netboot_image_head
+
+- name: Remember the image name
+  ansible.builtin.set_fact:
+    netboot_image_final_url: "{{ netboot_image_head.url }}"
+    netboot_image_name: "{{ netboot_image_head.url | basename }}"
+
+- name: Check the image name
+  ansible.builtin.assert:
+    that:
+      - netboot_image_name is match('^[A-Za-z0-9._-]+[.]img[.]xz$')
+    fail_msg: "Unexpected image file name '{{ netboot_image_name }}' (expected *.img.xz) from {{ netboot_image_final_url }}"
+    quiet: true
+
+# get_url verifies the SHA-256 from the .sha256 file next to the image; an
+# image that is already in the cache and verified is not downloaded again.
+- name: Download and verify the image
+  become: true
+  ansible.builtin.get_url:
+    url: "{{ netboot_image_final_url }}"
+    dest: "{{ netboot_cache_dir }}/{{ netboot_image_name }}"
+    checksum: "sha256:{{ netboot_image_final_url }}.sha256"
+    owner: "{{ netboot_owner }}"
+    group: "{{ netboot_owner }}"
+    mode: "0644"
+    timeout: 60
+
+- name: Publish the image in the HTTP root
+  become: true
+  ansible.builtin.copy:
+    src: "{{ netboot_cache_dir }}/{{ netboot_image_name }}"
+    dest: "{{ netboot_http_dir }}/image/current.img.xz"
+    remote_src: true
+    owner: "{{ netboot_owner }}"
+    group: "{{ netboot_owner }}"
+    mode: "0644"
+  register: netboot_image_published
+
+- name: Read image.meta
+  ansible.builtin.slurp:
+    src: "{{ netboot_http_dir }}/image/image.meta"
+  register: netboot_image_meta_raw
+  failed_when: false
+
+- name: Check whether image.meta belongs to the image
+  ansible.builtin.set_fact:
+    netboot_image_meta_ok: >-
+      {{ netboot_image_published is not changed
+         and netboot_image_meta_raw.content is defined
+         and ('name=' ~ netboot_image_name) in (netboot_image_meta_raw.content | b64decode).splitlines() }}
+
+- name: Calculate size and SHA-256 of the uncompressed image (takes a minute)
+  ansible.builtin.shell: |
+    set -o pipefail
+    f="{{ netboot_http_dir }}/image/current.img.xz"
+    size="$(xz --robot --list "$f" | awk '$1 == "totals" { print $5 }')"
+    sha="$(xz -dc "$f" | sha256sum | awk '{ print $1 }')"
+    printf '%s %s\n' "$size" "$sha"
+  args:
+    executable: /bin/bash
+  register: netboot_image_sums
+  changed_when: false
+  when: not netboot_image_meta_ok | bool
+
+- name: Write image.meta
+  become: true
+  ansible.builtin.copy:
+    dest: "{{ netboot_http_dir }}/image/image.meta"
+    content: |
+      name={{ netboot_image_name }}
+      size={{ netboot_image_sums.stdout.split()[0] }}
+      sha256={{ netboot_image_sums.stdout.split()[1] }}
+    owner: "{{ netboot_owner }}"
+    group: "{{ netboot_owner }}"
+    mode: "0644"
+  when: not netboot_image_meta_ok | bool
+  failed_when: >-
+    netboot_image_sums.stdout.split() | length != 2
+    or netboot_image_sums.stdout.split()[0] is not match('^[0-9]+$')
+    or netboot_image_sums.stdout.split()[1] is not match('^[0-9a-f]{64}$')
+
+- name: Find older images in the cache
+  ansible.builtin.find:
+    paths: "{{ netboot_cache_dir }}"
+    patterns: "*.img.xz"
+  register: netboot_cached_images
+
+- name: Remove older images from the cache
+  become: true
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ netboot_cached_images.files | rejectattr('path', 'equalto', netboot_cache_dir ~ '/' ~ netboot_image_name) | list }}"
+  loop_control:
+    label: "{{ item.path | basename }}"

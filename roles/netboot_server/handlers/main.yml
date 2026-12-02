@@ -1,0 +1,12 @@
+---
+- name: Reload systemd
+  become: true
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+# Restart only the services that are running; stopped services stay stopped.
+# The systemd module has no try-restart.
+- name: Restart running netboot services
+  become: true
+  ansible.builtin.command: systemctl try-restart {{ netboot_units | join(' ') }}  # noqa: command-instead-of-module
+  changed_when: true

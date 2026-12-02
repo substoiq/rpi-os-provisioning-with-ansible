@@ -1,0 +1,13 @@
+---
+# Playbooks that change Pis must be started with an explicit --limit, so a
+# run can never hit every node of the inventory by accident.
+- name: Check that the run is limited to chosen Pis
+  ansible.builtin.assert:
+    that:
+      - ansible_limit is defined
+      - ansible_limit | length > 0
+    fail_msg: >-
+      Choose the Pis with --limit (-l), for example: -l rpi4-13 or
+      -l rpi4-13,rpi5-37 or -l pi4_nodes. Nothing was changed.
+    quiet: true
+  run_once: true

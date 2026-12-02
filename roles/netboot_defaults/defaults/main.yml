@@ -1,0 +1,103 @@
+---
+# Default settings for all roles and playbooks. Override them in your
+# inventory (inventory/example.yml shows the ones you normally set).
+
+# --- Netboot server ----------------------------------------------------------
+# Fixed IP address of the netboot server. Written into the EEPROM of every
+# node as TFTP_IP. Required.
+netboot_server_ip: ""
+# TCP port of the netboot HTTP server (image, cloud-init files, release API,
+# status page).
+netboot_http_port: 8090
+# Directory on the netboot server for the TFTP tree, HTTP content and state.
+netboot_root: /srv/rpi-netboot
+# Directory on the netboot server for the programs of this project.
+netboot_lib_dir: /usr/local/lib/rpi-netboot
+# Configuration directory on the netboot server (dnsmasq.conf).
+netboot_etc_dir: /etc/rpi-netboot
+# User on the netboot server that owns the netboot files and runs the HTTP
+# server (not root).
+netboot_owner: "{{ hostvars[groups['netboot_server'][0]]['ansible_user'] | default(ansible_user) }}"
+# Subdirectory of the TFTP root with the installer; the EEPROM of every node
+# points to it (TFTP_PREFIX_STR).
+netboot_tftp_subdir: rpi-installer
+# Fallback only: let dnsmasq on the netboot server answer as proxy-DHCP with
+# DHCP option 43 "Raspberry Pi Boot". Use it when a node does not start
+# network boot with TFTP_IP alone. pfSense stays the DHCP server either way.
+netboot_proxy_dhcp: false
+# Raspberry Pi OS Lite 64-bit; this URL always redirects to the newest image.
+netboot_image_url: https://downloads.raspberrypi.com/raspios_lite_arm64_latest
+# Build the installer again even when nothing changed.
+netboot_installer_force: false
+
+# --- Releases and reinstall ---------------------------------------------------
+# A release (arm) for a node expires after this many minutes when the
+# installation has not started.
+netboot_arm_ttl_minutes: 30
+# Maximum time for one node: from reboot until it is back with its hostname.
+netboot_install_timeout_minutes: 30
+# Number of Pis that reinstall.yml installs at the same time.
+reinstall_parallel: 1
+# reinstall.yml starts the netboot services when they are not running and
+# stops them again after a successful run. Set to false to keep them running.
+netboot_stop_services_after: true
+# Seconds between two checks while waiting for the installer.
+netboot_poll_seconds: 5
+
+# --- The installed system (cloud-init) ---------------------------------------
+# Account that is created on every Pi. Normally the same as ansible_user, so
+# Ansible can log in after the installation.
+provision_user: "{{ ansible_user }}"
+# Public SSH keys that may log in as provision_user. Both lists are merged and
+# duplicates are removed; at least one key is required.
+#   provision_ssh_public_key_files: files on your Mac, read by Ansible
+#   provision_ssh_public_keys:      key lines written in the inventory
+provision_ssh_public_key_files:
+  - ~/.ssh/id_rsa.pub
+provision_ssh_public_keys: []
+# true  = provision_user can use sudo without a password (needed by Ansible
+#         unless you use --ask-become-pass).
+# false = sudo asks for a password; provision_password_hash is then required.
+provision_sudo_nopasswd: true
+# Optional password hash for console login and sudo. Empty = password login
+# disabled (SSH key only). Create one with: openssl passwd -6
+provision_password_hash: ""
+provision_timezone: Europe/Amsterdam
+provision_locale: en_US.UTF-8
+provision_keyboard_layout: us
+# Wired interface that receives the DHCP lease (and the hostname).
+provision_net_interface: eth0
+# How long the first-boot service waits for a hostname from DHCP before it
+# treats the Pi as unknown and powers it off.
+provision_hostname_wait_seconds: 120
+
+# --- EEPROM per model (onboard.yml) -------------------------------------------
+# BOOT_ORDER is read right to left; 1 = SD card, 4 = USB, 6 = NVMe,
+# 2 = network, f = retry.
+#   Pi 4: 0xf241 -> SD card, USB, network   (boots from a USB SSD)
+#   Pi 5: 0xf261 -> SD card, NVMe, network  (boots from an NVMe SSD)
+# PCIE_PROBE=1 (Pi 5): probe the PCIe bus also for boards that are not HAT+
+# (for example Pineberry Pi boards); harmless on HAT+ boards.
+# TFTP_PREFIX=1: use TFTP_PREFIX_STR as directory instead of the serial number.
+eeprom_model_settings:
+  pi4:
+    BOOT_ORDER: "0xf241"
+  pi5:
+    BOOT_ORDER: "0xf261"
+    PCIE_PROBE: "1"
+eeprom_common_settings:
+  TFTP_IP: "{{ netboot_server_ip }}"
+  TFTP_PREFIX: "1"
+  TFTP_PREFIX_STR: "{{ netboot_tftp_subdir }}/"
+
+# --- Derived paths (normally not changed) --------------------------------------
+netboot_tftp_dir: "{{ netboot_root }}/tftp"
+netboot_http_dir: "{{ netboot_root }}/http"
+netboot_state_dir: "{{ netboot_root }}/state"
+netboot_cache_dir: "{{ netboot_root }}/cache"
+netboot_url: "http://{{ netboot_server_ip }}:{{ netboot_http_port }}"
+netboot_units:
+  - rpi-netboot-tftp.service
+  - rpi-netboot-http.service
+# The one netboot server from the inventory group netboot_server.
+netboot_server_host: "{{ groups['netboot_server'][0] }}"

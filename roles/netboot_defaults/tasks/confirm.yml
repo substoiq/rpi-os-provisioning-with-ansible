@@ -1,0 +1,29 @@
+---
+# Ask the user to confirm by typing the number of Pis. Without a question:
+#   -e confirm_count=<number of Pis>   (for example -e confirm_count=1)
+# The number must match, otherwise nothing is done.
+#   confirm_action: text that describes what will happen
+- name: Ask for confirmation
+  ansible.builtin.pause:
+    prompt: |
+
+      {{ confirm_action }} for {{ ansible_play_hosts | length }} Raspberry Pi(s):
+      {% for host in ansible_play_hosts %}
+        - {{ host }}
+      {% endfor %}
+
+      Type the number of Pis ({{ ansible_play_hosts | length }}) to continue
+  register: confirm_answer
+  run_once: true
+  when: confirm_count is not defined
+
+- name: Check the confirmation
+  ansible.builtin.assert:
+    that:
+      - (confirm_count | default(confirm_answer.user_input | default(''))) | string | trim
+        == ansible_play_hosts | length | string
+    fail_msg: >-
+      Confirmation did not match: expected {{ ansible_play_hosts | length }}
+      for {{ ansible_play_hosts | join(', ') }}. Nothing was done.
+    quiet: true
+  run_once: true

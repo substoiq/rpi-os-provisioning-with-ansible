@@ -1,0 +1,61 @@
+---
+# Render the cloud-init files (user-data, meta-data, network-config) into the
+# HTTP root of the netboot server. They are the same for every Raspberry Pi.
+
+- name: Check the SSH key files on this computer
+  ansible.builtin.debug:
+    msg: "SSH key file not found on this computer, skipped: {{ item }}"
+  loop: "{{ provision_ssh_public_key_files | map('expanduser') | reject('file') | list }}"
+
+- name: Collect the public SSH keys
+  ansible.builtin.set_fact:
+    provision_key_lines: >-
+      {{ (query('ansible.builtin.file', *(provision_ssh_public_key_files | map('expanduser') | select('file') | list))
+          + (provision_ssh_public_keys | default([]))) | ssh_key_lines }}
+
+- name: Check the settings of the installed system
+  ansible.builtin.assert:
+    that:
+      - provision_key_lines | length > 0
+      - provision_user is match('^[a-z_][a-z0-9_-]{0,31}$')
+      - provision_user != 'root'
+      - provision_net_interface is match('^[a-zA-Z0-9_.-]+$')
+      - provision_hostname_wait_seconds | int > 0
+      - provision_sudo_nopasswd | type_debug == 'bool'
+      - provision_sudo_nopasswd | bool or provision_password_hash | length > 0
+      - provision_password_hash | length == 0
+        or (provision_password_hash is match('^[$]') and provision_password_hash | plain_value)
+      - provision_timezone | plain_value
+      - provision_locale | plain_value
+      - provision_keyboard_layout | plain_value
+    fail_msg: >-
+      Invalid settings for the installed system. Check: at least one public
+      SSH key (provision_ssh_public_key_files / provision_ssh_public_keys),
+      provision_user (a valid user name, not root), provision_net_interface,
+      provision_hostname_wait_seconds, provision_sudo_nopasswd (true/false;
+      false needs provision_password_hash), provision_password_hash (a crypt
+      hash starting with '$', create one with: openssl passwd -6),
+      timezone/locale/keyboard (no quotes, backslashes or spaces).
+    quiet: true
+
+# The instance-id is derived from the content: the same settings give the
+# same files, so a run without changes reports no change.
+- name: Derive the cloud-init instance-id
+  ansible.builtin.set_fact:
+    provision_instance_id: >-
+      rpi-os-provisioning-{{ ((lookup('ansible.builtin.template', 'cloud-init/user-data.j2')
+                               ~ lookup('ansible.builtin.template', 'cloud-init/network-config.j2'))
+                              | hash('sha256'))[:16] }}
+
+- name: Write the cloud-init files
+  become: true
+  ansible.builtin.template:
+    src: "cloud-init/{{ item }}.j2"
+    dest: "{{ netboot_http_dir }}/cloud-init/{{ item }}"
+    owner: "{{ netboot_owner }}"
+    group: "{{ netboot_owner }}"
+    mode: "0644"
+  loop:
+    - user-data
+    - meta-data
+    - network-config

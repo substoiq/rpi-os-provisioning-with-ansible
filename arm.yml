@@ -1,0 +1,62 @@
+---
+# Release (arm) Raspberry Pis for network installation, or withdraw a release.
+# Use it for a Pi that no longer boots (empty or broken SSD): release it,
+# then power it on. reinstall.yml releases the Pis itself.
+#
+#   ansible-playbook -i inventory/home.yml arm.yml -l rpi4-13
+#   ansible-playbook -i inventory/home.yml arm.yml -l rpi4-13 -e confirm_count=1
+#   ansible-playbook -i inventory/home.yml arm.yml -l rpi4-13 -e disarm=true
+#   ansible-playbook -i inventory/home.yml arm.yml -l rpi4-13 -e netboot_arm_ttl_minutes=60
+#
+# The Pis themselves are not contacted (they may not be running). A release
+# is one-shot and expires after netboot_arm_ttl_minutes. The netboot services
+# are started and keep running: stop them afterwards with
+#   ansible-playbook -i inventory/home.yml server.yml -e action=stop
+- name: Release Pis for network installation
+  hosts: nodes
+  gather_facts: false
+  any_errors_fatal: true
+  roles:
+    - netboot_defaults
+  tasks:
+    - name: Check that the run is limited
+      ansible.builtin.include_role:
+        name: netboot_defaults
+        tasks_from: limit.yml
+
+    - name: Check the inventory
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname not in groups['netboot_server']
+        fail_msg: "{{ inventory_hostname }} is the netboot server itself. It cannot reinstall itself."
+        quiet: true
+
+    - name: Withdraw the release
+      ansible.builtin.include_role:
+        name: reinstall
+        tasks_from: disarm.yml
+      when: disarm | default(false) | bool
+
+    - name: Release
+      when: not disarm | default(false) | bool
+      block:
+        - name: Confirm
+          ansible.builtin.include_role:
+            name: netboot_defaults
+            tasks_from: confirm.yml
+          vars:
+            confirm_action: "RELEASE for network installation (the SSD is ERASED when the Pi network-boots)"
+
+        - name: Start the netboot services
+          ansible.builtin.include_role:
+            name: reinstall
+            tasks_from: services.yml
+
+        - name: Release this Pi
+          ansible.builtin.include_role:
+            name: reinstall
+            tasks_from: arm.yml
+
+        - name: Show the release
+          ansible.builtin.debug:
+            msg: "Released until {{ reinstall_armed.stdout }}. Power the Pi on (or power-cycle it) now."

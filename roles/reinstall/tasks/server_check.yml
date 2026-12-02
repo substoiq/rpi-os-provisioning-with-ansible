@@ -1,0 +1,34 @@
+---
+# Run once (delegated to the netboot server) before a reinstall: the image
+# and the installer must be there, and the cloud-init files are rendered from
+# the current settings.
+- name: Check the image and the installer on the netboot server
+  delegate_to: "{{ netboot_server_host }}"
+  run_once: true
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ netboot_http_dir }}/image/current.img.xz"
+    - "{{ netboot_http_dir }}/image/image.meta"
+    - "{{ netboot_tftp_dir }}/{{ netboot_tftp_subdir }}/installer.cpio.gz"
+    - "{{ netboot_tftp_dir }}/{{ netboot_tftp_subdir }}/kernel8.img"
+  register: reinstall_server_files
+
+- name: Require the image and the installer
+  ansible.builtin.assert:
+    that:
+      - reinstall_server_files.results | rejectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      Missing on the netboot server:
+      {{ reinstall_server_files.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}.
+      Run first: ansible-playbook netboot-server.yml. Nothing was changed.
+    quiet: true
+  run_once: true
+
+- name: Render the cloud-init files from the current settings
+  ansible.builtin.include_role:
+    name: netboot_content
+    tasks_from: cloud_init.yml
+    apply:
+      delegate_to: "{{ netboot_server_host }}"
+      run_once: true

@@ -1,0 +1,89 @@
+---
+# Safety checks on a node before anything is changed. Fails with the reason.
+# The node must:
+#   - be a node from the inventory, not the netboot server
+#   - answer with its inventory name as hostname
+#   - be in the inventory group of its model (pi4_nodes / pi5_nodes)
+#   - run from its SSD: Pi 4 from a USB disk, Pi 5 from an NVMe disk
+#   - have passwordless sudo
+#   - (node_checks_eeprom: true) have the EEPROM configured for network boot
+
+- name: Check the inventory
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname not in groups['netboot_server']
+      - inventory_hostname in groups['nodes'] | default([])
+      - (inventory_hostname in groups['pi4_nodes'] | default([]))
+        != (inventory_hostname in groups['pi5_nodes'] | default([]))
+    fail_msg: >-
+      {{ inventory_hostname }} must be in exactly one of the groups pi4_nodes
+      or pi5_nodes, and may not be the netboot server (it cannot reinstall
+      itself). Nothing was changed.
+    quiet: true
+
+- name: Read the node facts
+  ansible.builtin.shell: |
+    echo "hostname=$(hostname)"
+    echo "model=$(tr -d '\0' </proc/device-tree/model 2>/dev/null)"
+    src="$(findmnt -no SOURCE / 2>/dev/null)"
+    disk="$(lsblk -no PKNAME "$src" 2>/dev/null)"
+    disk="${disk%%$'\n'*}"
+    echo "rootdisk=$disk"
+    echo "tran=$(lsblk -dno TRAN "/dev/$disk" 2>/dev/null)"
+    if sudo -n true 2>/dev/null; then echo "sudo=yes"; else echo "sudo=no"; fi
+  args:
+    executable: /bin/bash
+  register: node_facts_raw
+  changed_when: false
+
+- name: Interpret the node facts
+  ansible.builtin.set_fact:
+    node_facts: >-
+      {{ dict(node_facts_raw.stdout_lines | select('search', '=')
+              | map('regex_search', '^([^=]*)=(.*)$', '\1', '\2')) }}
+    node_family_expected: "{{ 'pi5' if inventory_hostname in groups['pi5_nodes'] | default([]) else 'pi4' }}"
+
+- name: Remember the model
+  ansible.builtin.set_fact:
+    node_family: >-
+      {{ 'pi4' if node_facts.model is match('Raspberry Pi 4')
+         else ('pi5' if node_facts.model is match('Raspberry Pi 5') else 'unknown') }}
+
+- name: Check the hostname
+  ansible.builtin.assert:
+    that:
+      - node_facts.hostname == inventory_hostname
+      - node_facts.hostname != netboot_server_host
+    fail_msg: "{{ inventory_hostname }} answers as '{{ node_facts.hostname }}'. Nothing was changed."
+    quiet: true
+
+- name: Check the model
+  ansible.builtin.assert:
+    that:
+      - node_family == node_family_expected
+    fail_msg: >-
+      {{ inventory_hostname }} is a '{{ node_facts.model }}', but it is in the
+      group {{ node_family_expected }}_nodes. Nothing was changed.
+    quiet: true
+
+- name: Check the boot disk
+  ansible.builtin.assert:
+    that: >-
+      (node_family == 'pi4' and node_facts.rootdisk is match('sd') and node_facts.tran == 'usb')
+      or (node_family == 'pi5' and node_facts.rootdisk is match('nvme') and node_facts.tran == 'nvme')
+    fail_msg: >-
+      {{ inventory_hostname }} does not run from its SSD (root disk:
+      {{ node_facts.rootdisk }}, transport: {{ node_facts.tran }}). A Pi 4 must
+      run from a USB disk, a Pi 5 from an NVMe disk. Nothing was changed.
+    quiet: true
+
+- name: Check passwordless sudo
+  ansible.builtin.assert:
+    that:
+      - node_facts.sudo == 'yes'
+    fail_msg: "User {{ ansible_user }} has no passwordless sudo on {{ inventory_hostname }}. Nothing was changed."
+    quiet: true
+
+- name: Check the EEPROM configuration
+  ansible.builtin.include_tasks: eeprom.yml
+  when: node_checks_eeprom | default(false) | bool

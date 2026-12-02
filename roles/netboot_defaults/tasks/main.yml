@@ -1,0 +1,28 @@
+---
+# Validate the settings every playbook depends on. Runs once per play.
+- name: Check the inventory groups
+  ansible.builtin.assert:
+    that:
+      - groups['netboot_server'] is defined
+      - groups['netboot_server'] | length == 1
+      - ansible_user is defined and ansible_user | length > 0
+    fail_msg: "The inventory needs a group netboot_server with exactly one host, and ansible_user must be set."
+    quiet: true
+  run_once: true
+
+- name: Check the netboot settings
+  ansible.builtin.assert:
+    that:
+      - netboot_server_ip is match('^([0-9]{1,3}[.]){3}[0-9]{1,3}$')
+      - netboot_http_port | int > 0 and netboot_http_port | int < 65536
+      - netboot_root is match('^/')
+      - netboot_arm_ttl_minutes | int > 0
+      - netboot_install_timeout_minutes | int > 0
+      - reinstall_parallel | int > 0
+      - netboot_proxy_dhcp | type_debug == 'bool'
+    fail_msg: >-
+      Invalid netboot settings. netboot_server_ip must be an IPv4 address,
+      netboot_root an absolute path, the minutes and reinstall_parallel
+      positive numbers, netboot_proxy_dhcp true or false.
+    quiet: true
+  run_once: true
