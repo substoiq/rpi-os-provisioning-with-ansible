@@ -36,9 +36,11 @@ software are handled by other projects (for example
 - [Step 4 – Reinstall Pis](#step-4--reinstall-pis)
 - [A Pi that does not boot anymore](#a-pi-that-does-not-boot-anymore)
 - [Status, services and maintenance](#status-services-and-maintenance)
+- [Rebuilding the netboot server](#rebuilding-the-netboot-server)
 - [Settings](#settings)
 - [Troubleshooting](#troubleshooting)
 - [Repository layout](#repository-layout)
+- [How the Ansible code fits together](#how-the-ansible-code-fits-together)
 - [Tests](#tests)
 - [Coming from the bash version](#coming-from-the-bash-version)
 
@@ -113,6 +115,9 @@ Playbooks:
 3. Hostname received → it is set permanently. No (valid) hostname → the Pi is
    unknown: a message with its MAC address appears on the screen and the Pi
    powers off.
+4. Optional personal extras, only when you switch them on (see
+   [Personal extras](#personal-extras)): `~/.bash_aliases` and the blinking
+   power LED while you are logged in.
 
 How the Pi finds the netboot server: the EEPROM of every node contains
 `TFTP_IP=<netboot server>` (set by `onboard.yml`). The *Network Booting*
@@ -316,6 +321,40 @@ progress per Pi). It never shows the content of the cloud-init files.
 - **Another netboot server:** give it the same IP address in pfSense, change
   the `netboot_server` group and run `netboot-server.yml`. With a new IP
   address, change `netboot_server_ip` and run `onboard.yml` for all Pis.
+- **Rebuild the netboot server:** see
+  [Rebuilding the netboot server](#rebuilding-the-netboot-server).
+
+---
+
+## Rebuilding the netboot server
+
+The netboot server can be reinstalled from scratch at any time. The Pis do
+not depend on anything stored on it: the link between a Pi and the server is
+in the Pi's EEPROM (`TFTP_IP`) and in the static DHCP mapping in pfSense. As
+long as the server keeps the same IP address, the Pis do not need to be
+onboarded again.
+
+1. **Install the OS.** Put Raspberry Pi OS on the server's SSD with
+   **route A** of the bash project (flash the SSD on the Mac). The netboot
+   server cannot reinstall itself over the network.
+2. **Forget the old host key.** The server has a new SSH host key, so remove
+   the old one on the Mac (by hostname and by IP address):
+   ```bash
+   ssh-keygen -R <netboot-server-hostname>
+   ssh-keygen -R <netboot_server_ip>
+   ```
+3. **Set up the server.**
+   ```bash
+   ansible-playbook -i inventory/home.yml netboot-server.yml
+   ```
+   The image is downloaded again and the installer is rebuilt; this takes a
+   while.
+4. **Check.** Run `status.yml`, then reinstall one test Pi with
+   `reinstall.yml`.
+
+Run `onboard.yml` again only when the server gets a new IP address (see
+*Another netboot server* above) or for a new Pi. On a Pi that is already
+onboarded it does no harm: it reports "already configured".
 
 ---
 
@@ -334,6 +373,8 @@ All settings with their defaults and explanation are in
 | `provision_sudo_nopasswd` | `true` | Passwordless sudo (Ansible needs it) |
 | `provision_password_hash` | `""` | Optional password (`openssl passwd -6`); empty = SSH key only |
 | `provision_timezone` / `_locale` / `_keyboard_layout` | `Europe/Amsterdam` / `en_US.UTF-8` / `us` | Regional settings |
+| `provision_bash_aliases` | `false` | Install `~/.bash_aliases` (see below) |
+| `provision_led_heartbeat_on_login` | `false` | Blink the red power LED while logged in (see below) |
 | `reinstall_parallel` | `1` | Pis at the same time |
 | `netboot_arm_ttl_minutes` | `30` | A release expires after this time |
 | `netboot_install_timeout_minutes` | `30` | Maximum time per Pi |
@@ -341,6 +382,46 @@ All settings with their defaults and explanation are in
 | `netboot_proxy_dhcp` | `false` | Fallback: proxy-DHCP answer with "Raspberry Pi Boot" (see troubleshooting) |
 | `netboot_root` | `/srv/rpi-netboot` | TFTP tree, HTTP content, cache and state on the server |
 | `netboot_http_port` | `8090` | Port of the HTTP server and status page |
+
+### Personal extras
+
+Two small conveniences for `provision_user`. They are **off** by default;
+switch them on in your own inventory:
+
+```yaml
+all:
+  vars:
+    provision_bash_aliases: true
+    provision_led_heartbeat_on_login: true
+```
+
+| Setting | What cloud-init does on the first boot |
+|---|---|
+| `provision_bash_aliases` | Writes `roles/netboot_content/files/bash_aliases` to `/home/<provision_user>/.bash_aliases`. Raspberry Pi OS reads that file from the standard `~/.bashrc`. |
+| `provision_led_heartbeat_on_login` | Adds a line to `~/.bashrc` that makes the red power LED blink (`heartbeat`) when you log in, and a line to `~/.bash_logout` that switches it off when you log out. Installs and enables `pwr-led-off.service`, which switches the LED off at every boot. |
+
+The aliases:
+
+| Alias | Command | Meaning |
+|---|---|---|
+| `la` | `ls -ahlF` | Long list, including hidden files |
+| `l` | `ls -lhF` | Long list without hidden files |
+| `ld` | `ls -ldhF */` | Directories only |
+| `cls` | `clear` | Clear the screen |
+
+Notes:
+
+- The LED lines use `sudo` and therefore need
+  `provision_sudo_nopasswd: true`; otherwise every login would ask for a
+  password. The settings check refuses the combination.
+- The files are written with `defer: true`, in the last stage of cloud-init,
+  after the user and its home directory exist.
+- The content and the markers (`# BEGIN/END power LED (managed by Ansible)`)
+  are the same as in `rpi-k8s-deployment-with-ansible` (`node_bash_aliases`,
+  `node_led_heartbeat_on_login`). When you run that project afterwards with
+  the same extras switched on, it finds them and changes nothing.
+- A change only reaches a Pi when it is reinstalled. Refresh the cloud-init
+  files first with `content.yml --tags cloud-init`.
 
 ---
 
@@ -410,6 +491,170 @@ On the netboot server:
 /etc/rpi-netboot/dnsmasq.conf
 ```
 
+Which variable sets each path and which role writes it: see
+[How the Ansible code fits together](#paths-on-the-netboot-server).
+
+---
+
+## How the Ansible code fits together
+
+This section explains how the inventory, the playbooks and the roles work
+together, where the settings come from and which role writes which files on
+the netboot server. You do not need it to use the project; it helps when you
+want to understand, change or extend it.
+
+### Three layers
+
+```
+inventory/home.yml     WHICH machines, and YOUR settings
+        │
+<playbook>.yml         WHAT to do, on which group, in which order
+        │
+roles/<role>/          HOW to do it: tasks, templates, files, default values
+```
+
+- **Inventory** – the machines in the fixed groups `netboot_server`,
+  `pi4_nodes` and `pi5_nodes` (the last two together form `nodes`), plus the
+  settings you change. This is the only personal layer; it stays out of git.
+- **Playbooks** – the short `.yml` files in the root of the repository. A
+  playbook chooses a host group and calls roles in a fixed order. Playbooks
+  contain no paths and no commands.
+- **Roles** – the actual work, in `roles/`. Ansible finds them through
+  `roles_path = roles` in `ansible.cfg`.
+
+Ansible itself only runs on the Mac. It logs in to the Pis over SSH and
+leaves no playbooks, roles or inventory on them.
+
+### From playbook to role
+
+A playbook lists its roles; Ansible runs them from top to bottom, and every
+role starts with its `tasks/main.yml`. This is `netboot-server.yml`:
+
+```yaml
+- name: Set up the netboot server
+  hosts: netboot_server
+  roles:
+    - netboot_defaults    # settings + validation
+    - netboot_server      # packages, directories, dnsmasq, services
+    - netboot_content     # image, cloud-init files
+    - netboot_installer   # build the network installer
+```
+
+When a playbook only needs one part of a role, it uses `include_role` with
+`tasks_from`; that runs one task file of the role instead of `main.yml`.
+`reinstall.yml`, for example, first runs `netboot_defaults/tasks/limit.yml`
+(is `--limit` given?), `reinstall/tasks/server_check.yml`, the role
+`node_checks` and `netboot_defaults/tasks/confirm.yml`, and only then the
+role `reinstall` itself, per Pi.
+
+| Playbook | Hosts | Roles, in order |
+|---|---|---|
+| `netboot-server.yml` | `netboot_server` | `netboot_defaults` → `netboot_server` → `netboot_content` → `netboot_installer` |
+| `content.yml` | `netboot_server` | `netboot_defaults` → `netboot_content` (`image.yml` and/or `cloud_init.yml`, chosen with `--tags`) |
+| `onboard.yml` | `nodes` | `netboot_defaults` (limit, confirm) → `node_checks` → `onboard` |
+| `reinstall.yml` | `nodes` | `netboot_defaults` (limit) → `reinstall` (server check) → `node_checks` → `netboot_defaults` (confirm) → `reinstall` (start services) → `reinstall` (per Pi, `serial`) |
+| `arm.yml` | `nodes` | `netboot_defaults` (limit, confirm) → `reinstall` (`arm.yml` or `disarm.yml`, start services) |
+| `server.yml` | `netboot_server` | `netboot_defaults` → `netboot_server` (`services.yml`) |
+| `status.yml` | `netboot_server` | `netboot_defaults` + its own tasks |
+
+The playbooks for nodes also need the netboot server (starting the
+services, releasing a Pi). Those tasks use `delegate_to`: they run on the
+netboot server on behalf of the Pi. That way `--limit` can select only Pis
+without shutting out the server.
+
+### Inside a role
+
+Every role uses the standard Ansible layout; each subfolder has a fixed
+meaning:
+
+| Folder | Contents | Example in this repository |
+|---|---|---|
+| `tasks/` | The steps. `main.yml` is the starting point; other files are called with `tasks_from` | `roles/reinstall/tasks/arm.yml` |
+| `defaults/main.yml` | Default values of variables (lowest priority) | Only `netboot_defaults` has one |
+| `templates/` | Jinja2 files (`.j2`): variables are filled in, then the result is written to the server | `rpi-netboot-http.service.j2`, `dnsmasq.conf.j2` |
+| `files/` | Files that are copied unchanged | `netboot-http.py`, `build-installer.sh`, `installer/` |
+| `handlers/` | Tasks that only run when another task reports a change (`notify`) | `netboot_server`: reload systemd, restart the running services |
+
+Two things are easy to miss:
+
+- `netboot_content` contains `provision-hostname.sh`,
+  `provision-hostname.service.j2` and `bash_aliases`. They do **not** end up on the netboot
+  server as such: they are embedded in the cloud-init `user-data` and are
+  only written to disk on the installed Pi.
+- `filter_plugins/` contains small Jinja filters written in Python:
+  `eeprom_merge` and `eeprom_missing` (`eeprom.py`), `ssh_key_lines` and
+  `plain_value` (`provision.py`). Logic that is awkward in YAML lives there,
+  and it is tested by `tests/run-tests.sh`.
+
+### Where the settings come from
+
+All default values are in **one file**:
+`roles/netboot_defaults/defaults/main.yml`, with an explanation per
+variable. Every playbook loads the role `netboot_defaults` first, so these
+variables are known in all other roles. Its `tasks/main.yml` also validates
+the settings (for example: `netboot_server_ip` is an IPv4 address,
+`netboot_root` is an absolute path) before anything is changed.
+
+You never change that file to set something; you override a value. From low
+to high priority:
+
+1. `roles/netboot_defaults/defaults/main.yml` – the defaults
+2. inventory, `all: vars:` – your settings for everything
+3. inventory, variables of a group (for example under `pi5_nodes`)
+4. inventory, variables of one host
+5. `-e name=value` on the command line – for one run only
+
+(Ansible knows more levels; these are the ones this project uses.)
+
+### Paths on the netboot server
+
+Three variables are the base; the other paths are derived from
+`netboot_root` in the same defaults file:
+
+```yaml
+netboot_root:      /srv/rpi-netboot
+netboot_lib_dir:   /usr/local/lib/rpi-netboot
+netboot_etc_dir:   /etc/rpi-netboot
+
+netboot_tftp_dir:  "{{ netboot_root }}/tftp"
+netboot_http_dir:  "{{ netboot_root }}/http"
+netboot_cache_dir: "{{ netboot_root }}/cache"
+netboot_state_dir: "{{ netboot_root }}/state"
+```
+
+| Variable | Default | Contents | Written by |
+|---|---|---|---|
+| `netboot_tftp_dir` | `/srv/rpi-netboot/tftp` | TFTP root; in `rpi-installer/` (`netboot_tftp_subdir`): kernel, initramfs, firmware, `config.txt`, `.build-stamp` | `netboot_installer` |
+| `netboot_http_dir` | `/srv/rpi-netboot/http` | `image/current.img.xz` + `image.meta`; `cloud-init/` with `user-data`, `meta-data`, `network-config` | `netboot_content` |
+| `netboot_cache_dir` | `/srv/rpi-netboot/cache` | Downloaded images; older ones are removed | `netboot_content` |
+| `netboot_state_dir` | `/srv/rpi-netboot/state` | `armed/`, `claimed/`, `status/`: one file per Pi | `reinstall` (releases), `netboot-http.py` (progress) |
+| `netboot_lib_dir` | `/usr/local/lib/rpi-netboot` | `netboot-http.py`, `build-installer.sh`, `installer/` (sources) | `netboot_server`, `netboot_installer` |
+| `netboot_etc_dir` | `/etc/rpi-netboot` | `dnsmasq.conf` (TFTP only) | `netboot_server` |
+| – (fixed) | `/etc/systemd/system` | `rpi-netboot-tftp.service`, `rpi-netboot-http.service` (names in `netboot_units`) | `netboot_server` |
+
+The role `netboot_server` creates all directories. The systemd units are
+the only fixed path, because systemd expects them there.
+
+The paths reach the running services through the templates. The HTTP
+service gets them on its command line:
+
+```ini
+ExecStart=/usr/bin/python3 {{ netboot_lib_dir }}/netboot-http.py --http-root {{ netboot_http_dir }} --state {{ netboot_state_dir }} --tftp-root {{ netboot_tftp_dir }} --port {{ netboot_http_port }}
+```
+
+and `dnsmasq.conf.j2` contains `tftp-root={{ netboot_tftp_dir }}`. When a
+template changes, the handler reloads systemd and restarts only the services
+that are running.
+
+**Another location?** Set the variable in your inventory, for example
+`netboot_root: /data/rpi-netboot`, and run `netboot-server.yml`. Roles,
+templates and services all follow. Files in the old location are not moved
+or removed: the image is downloaded again, and you clean up the old
+directory yourself.
+
+The default paths are the same as in the bash version on purpose, so
+Ansible could take over an existing netboot server without moving anything.
+
 ---
 
 ## Tests
@@ -431,7 +676,8 @@ cloud-init rendering and a syntax check of every playbook.
 
 - The paths on the netboot server and the names of the systemd services are
   the same, so `netboot-server.yml` takes over a server that was set up with
-  the bash scripts. The bash repository on the server can stay; it is not used.
+  the bash scripts. The bash repository on the server is not used and can be
+  [removed](#removing-the-bash-version-from-the-netboot-server).
 - The EEPROM settings are the same: Pis that were onboarded with `onboard.sh`
   are ready (`onboard.yml` reports "already configured").
 - The netboot server key (`~/.ssh/rpi-netboot_ed25519`) is no longer used:
@@ -439,6 +685,43 @@ cloud-init rendering and a syntax check of every playbook.
   only get the keys from your inventory. On older Pis the netboot key can stay
   in `~/.ssh/authorized_keys` or be removed by hand.
 - `config/settings.env` and `config/lists/*.txt` are replaced by the inventory.
+
+### Removing the bash version from the netboot server
+
+Once `netboot-server.yml` has taken over the server, the clone of the bash
+repository on the server is no longer needed. Ansible itself is not
+installed on the server: it runs on the Mac and only puts what the server
+needs in fixed places, none of which refer to the clone:
+
+| Path on the netboot server | Contents |
+|---|---|
+| `/etc/systemd/system/rpi-netboot-*.service` | the two services |
+| `/etc/rpi-netboot/dnsmasq.conf` | TFTP configuration |
+| `/usr/local/lib/rpi-netboot/` | `netboot-http.py`, `build-installer.sh`, installer sources |
+| `/srv/rpi-netboot/` | image and cache, cloud-init files, built installer (TFTP), state |
+
+Removing the clone does not affect the Ansible installation.
+
+1. **Check** on the netboot server that nothing refers to the clone (change
+   the path if your clone is somewhere else). No output means nothing does:
+   ```bash
+   REPO=~/rpi-os-provisioning
+   grep -rn "$REPO" /etc/systemd/system /etc/rpi-netboot \
+     /usr/local/lib/rpi-netboot /srv/rpi-netboot 2>/dev/null
+   ```
+2. **Move it aside** first instead of deleting it:
+   ```bash
+   mv "$REPO" "$REPO.old"
+   ```
+3. **Test** from the Mac: run `status.yml` and reinstall one test Pi.
+4. **Remove** the old clone and the netboot server key when everything works:
+   ```bash
+   rm -rf ~/rpi-os-provisioning.old
+   rm -f ~/.ssh/rpi-netboot_ed25519 ~/.ssh/rpi-netboot_ed25519.pub
+   ```
+
+Want a server without any leftovers at all? Then
+[rebuild the netboot server](#rebuilding-the-netboot-server) from scratch.
 
 ## License
 

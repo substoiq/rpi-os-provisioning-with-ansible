@@ -70,6 +70,16 @@ provision_net_interface: eth0
 # How long the first-boot service waits for a hostname from DHCP before it
 # treats the Pi as unknown and powers it off.
 provision_hostname_wait_seconds: 120
+# Optional personal extras for provision_user, off by default. They are the
+# same as in rpi-k8s-deployment-with-ansible (node_bash_aliases /
+# node_led_heartbeat_on_login), so a later run of that project changes nothing.
+#   provision_bash_aliases:           install roles/netboot_content/files/bash_aliases
+#                                     as ~/.bash_aliases
+#   provision_led_heartbeat_on_login: blink the red power LED while
+#                                     provision_user is logged in, and switch
+#                                     it off at boot (needs provision_sudo_nopasswd)
+provision_bash_aliases: false
+provision_led_heartbeat_on_login: false
 
 # --- EEPROM per model (onboard.yml) -------------------------------------------
 # BOOT_ORDER is read right to left; 1 = SD card, 4 = USB, 6 = NVMe,

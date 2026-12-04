@@ -38,6 +38,8 @@ all:
     # provision_timezone: Europe/Amsterdam
     # provision_locale: en_US.UTF-8
     # provision_keyboard_layout: us
+    # provision_bash_aliases: false            # install ~/.bash_aliases (see README)
+    # provision_led_heartbeat_on_login: false  # blink the power LED while logged in
     # netboot_http_port: 8090
     # netboot_root: /srv/rpi-netboot
     # netboot_arm_ttl_minutes: 30

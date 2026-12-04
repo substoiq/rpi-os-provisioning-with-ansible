@@ -23,6 +23,9 @@
       - provision_hostname_wait_seconds | int > 0
       - provision_sudo_nopasswd | type_debug == 'bool'
       - provision_sudo_nopasswd | bool or provision_password_hash | length > 0
+      - provision_bash_aliases | type_debug == 'bool'
+      - provision_led_heartbeat_on_login | type_debug == 'bool'
+      - not provision_led_heartbeat_on_login or provision_sudo_nopasswd
       - provision_password_hash | length == 0
         or (provision_password_hash is match('^[$]') and provision_password_hash | plain_value)
       - provision_timezone | plain_value
@@ -33,7 +36,9 @@
       SSH key (provision_ssh_public_key_files / provision_ssh_public_keys),
       provision_user (a valid user name, not root), provision_net_interface,
       provision_hostname_wait_seconds, provision_sudo_nopasswd (true/false;
-      false needs provision_password_hash), provision_password_hash (a crypt
+      false needs provision_password_hash), provision_bash_aliases and
+      provision_led_heartbeat_on_login (true/false; the LED heartbeat needs
+      provision_sudo_nopasswd: true), provision_password_hash (a crypt
       hash starting with '$', create one with: openssl passwd -6),
       timezone/locale/keyboard (no quotes, backslashes or spaces).
     quiet: true

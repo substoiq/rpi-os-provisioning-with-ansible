@@ -148,7 +148,9 @@
             == lookup('ansible.builtin.file', playbook_dir ~ '/../roles/netboot_content/files/provision-hostname.sh', rstrip=false)
           - "'Environment=NET_INTERFACE=eth0' in (test_ud.write_files[1].content | b64decode)"
           - test_user_data is not search('[{][{]')
-          - test_meta_data is search('instance-id: rpi-os-provisioning-[0-9a-f]{16}')
+          - test_ud.write_files | length == 2
+          - "'pwr-led-off' not in test_user_data"
+          - "test_meta_data is search('instance-id: rpi-os-provisioning-[0-9a-f]{16}')"
           - test_network.network.ethernets.eth0.dhcp4 == true
 
     - name: Render again (must be unchanged, same instance-id)
@@ -170,3 +172,66 @@
         that:
           - lookup('ansible.builtin.file', test_work ~ '/http/cloud-init/meta-data') == test_meta_data
           - lookup('ansible.builtin.file', test_work ~ '/http/cloud-init/user-data') == test_user_data
+
+    - name: Render with the personal extras switched on
+      ansible.builtin.include_role:
+        name: netboot_content
+        tasks_from: cloud_init.yml
+      vars:
+        netboot_http_dir: "{{ test_work }}/http"
+        netboot_owner: "{{ lookup('ansible.builtin.env', 'USER') | default(omit, true) }}"
+        provision_user: testuser
+        provision_ssh_public_key_files:
+          - "{{ test_key_file }}"
+        provision_password_hash: '$6$salt$hash'
+        provision_bash_aliases: true
+        provision_led_heartbeat_on_login: true
+
+    - name: Parse user-data with the extras
+      ansible.builtin.set_fact:
+        test_ud_extras: "{{ lookup('ansible.builtin.file', test_work ~ '/http/cloud-init/user-data') | from_yaml }}"
+
+    - name: Check the personal extras
+      vars:
+        test_by_path: "{{ dict(test_ud_extras.write_files | map(attribute='path') | zip(test_ud_extras.write_files)) }}"
+      ansible.builtin.assert:
+        that:
+          - test_ud_extras.write_files | length == 6
+          - test_by_path['/home/testuser/.bash_aliases'].content | b64decode
+            == lookup('ansible.builtin.file', playbook_dir ~ '/../roles/netboot_content/files/bash_aliases', rstrip=false)
+          - test_by_path['/home/testuser/.bash_aliases'].defer == true
+          - test_by_path['/home/testuser/.bash_aliases'].owner == 'testuser:testuser'
+          - test_by_path['/home/testuser/.bashrc'].append == true
+          - test_by_path['/home/testuser/.bashrc'].defer == true
+          - test_by_path['/home/testuser/.bashrc'].content ==
+            "# BEGIN power LED (managed by Ansible)\necho heartbeat | sudo tee /sys/class/leds/PWR/trigger > /dev/null\n# END power LED (managed by Ansible)\n"
+          - "'echo none |' in test_by_path['/home/testuser/.bash_logout'].content"
+          - "'WantedBy=multi-user.target' in test_by_path['/etc/systemd/system/pwr-led-off.service'].content"
+          - "['systemctl', 'enable', '--now', 'pwr-led-off.service'] in test_ud_extras.runcmd"
+
+    - name: The LED heartbeat without passwordless sudo must be refused
+      block:
+        - name: Render with the LED heartbeat and sudo with a password
+          ansible.builtin.include_role:
+            name: netboot_content
+            tasks_from: cloud_init.yml
+          vars:
+            netboot_http_dir: "{{ test_work }}/http"
+            netboot_owner: "{{ lookup('ansible.builtin.env', 'USER') | default(omit, true) }}"
+            provision_user: testuser
+            provision_ssh_public_key_files:
+              - "{{ test_key_file }}"
+            provision_password_hash: '$6$salt$hash'
+            provision_sudo_nopasswd: false
+            provision_led_heartbeat_on_login: true
+
+        - name: This point must not be reached
+          ansible.builtin.fail:
+            msg: "The LED heartbeat was accepted without passwordless sudo"
+          register: test_led_not_refused
+      rescue:
+        - name: Check that the settings check refused it
+          ansible.builtin.assert:
+            that:
+              - test_led_not_refused is not defined
+              - "'Invalid settings for the installed system' in ansible_failed_result.msg"

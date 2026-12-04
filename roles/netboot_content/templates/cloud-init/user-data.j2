@@ -42,6 +42,55 @@ write_files:
     permissions: "0644"
     encoding: b64
     content: {{ lookup('ansible.builtin.template', 'provision-hostname.service.j2') | b64encode }}
+{% if provision_bash_aliases %}
+  # Personal extra: bash aliases. defer: written in the final stage, after
+  # cloud-init has created the user and its home directory.
+  - path: /home/{{ provision_user }}/.bash_aliases
+    owner: {{ provision_user }}:{{ provision_user }}
+    permissions: "0644"
+    encoding: b64
+    content: {{ lookup('ansible.builtin.file', 'bash_aliases', rstrip=false) | b64encode }}
+    defer: true
+{% endif %}
+{% if provision_led_heartbeat_on_login %}
+  # Personal extra: blink the red power LED while the user is logged in.
+  # Same block and markers as ansible.builtin.blockinfile in
+  # rpi-k8s-deployment-with-ansible, so that project finds it and changes
+  # nothing.
+  - path: /home/{{ provision_user }}/.bashrc
+    owner: {{ provision_user }}:{{ provision_user }}
+    permissions: "0644"
+    append: true
+    defer: true
+    content: |
+      # BEGIN power LED (managed by Ansible)
+      echo heartbeat | sudo tee /sys/class/leds/PWR/trigger > /dev/null
+      # END power LED (managed by Ansible)
+  - path: /home/{{ provision_user }}/.bash_logout
+    owner: {{ provision_user }}:{{ provision_user }}
+    permissions: "0644"
+    append: true
+    defer: true
+    content: |
+      # BEGIN power LED (managed by Ansible)
+      echo none | sudo tee /sys/class/leds/PWR/trigger > /dev/null
+      # END power LED (managed by Ansible)
+  # Raspberry Pi OS has no /etc/rc.local: a small service switches the LED
+  # off at boot.
+  - path: /etc/systemd/system/pwr-led-off.service
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Switch the red power LED off
+
+      [Service]
+      Type=oneshot
+      ExecStart=/bin/sh -c 'echo none > /sys/class/leds/PWR/trigger'
+
+      [Install]
+      WantedBy=multi-user.target
+{% endif %}
 
 runcmd:
   - [systemctl, daemon-reload]
@@ -49,3 +98,6 @@ runcmd:
   # --no-block: the service is ordered after the network and must not wait
   # for cloud-init itself to finish.
   - [systemctl, start, --no-block, provision-hostname.service]
+{% if provision_led_heartbeat_on_login %}
+  - [systemctl, enable, --now, pwr-led-off.service]
+{% endif %}
