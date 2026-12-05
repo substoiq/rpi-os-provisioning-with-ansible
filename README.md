@@ -102,6 +102,7 @@ Playbooks:
    ├─ waits for "done" (status file on the netboot server)
    ├─ removes the old SSH host key from ~/.ssh/known_hosts
    ├─ waits for SSH and for cloud-init, checks the hostname
+   ├─ stores the new host key under the hostname and ansible_host
    └─ stops the netboot services (when this run started them)
 ```
 
@@ -281,8 +282,11 @@ ansible-playbook -i inventory/home.yml reinstall.yml -l pi4_nodes -e reinstall_p
 
 `confirm_count` must be the number of selected Pis, otherwise nothing is done.
 Writing and verifying the image takes several minutes per Pi. Afterwards the
-Pi has the new image, your SSH key and its hostname; its old SSH host key is
-removed from `~/.ssh/known_hosts` on the Mac.
+Pi has the new image, your SSH key and its hostname. In `~/.ssh/known_hosts`
+on the Mac the old host key is replaced by the new one, under both the
+hostname and `ansible_host`, so `ssh <host>` logs in without a question. The
+new key is read from the Pi over the connection Ansible already trusts (no
+`ssh-keyscan`).
 
 ## A Pi that does not boot anymore
 

@@ -71,6 +71,21 @@
       vars:
         netboot_server_ip: 192.0.2.5
 
+    # --- known_hosts line from a host key file (same expression as roles/reinstall)
+    - name: Build a known_hosts line from a host key file
+      ansible.builtin.set_fact:
+        test_known_hosts_line: "{{ item }} {{ (test_slurp.content | b64decode).split()[0:2] | join(' ') }}"
+      vars:
+        test_slurp:
+          content: "{{ 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestHostKey root@k8s-blue-ctl\n' | b64encode }}"
+      loop:
+        - k8s-blue-ctl
+
+    - name: Check the known_hosts line
+      ansible.builtin.assert:
+        that:
+          - test_known_hosts_line == 'k8s-blue-ctl ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestHostKey'
+
     # --- Node fact parsing (same expression as roles/node_checks) ------------
     - name: Parse node facts
       ansible.builtin.set_fact:

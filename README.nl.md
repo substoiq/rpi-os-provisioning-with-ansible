@@ -104,6 +104,7 @@ Playbooks:
    ├─ wacht op "done" (statusbestand op de netboot-server)
    ├─ verwijdert de oude SSH-host-key uit ~/.ssh/known_hosts
    ├─ wacht op SSH en op cloud-init, controleert de hostnaam
+   ├─ zet de nieuwe host-key onder hostnaam en ansible_host
    └─ stopt de netboot-services (als deze run ze gestart heeft)
 ```
 
@@ -286,7 +287,10 @@ ansible-playbook -i inventory/home.yml reinstall.yml -l pi4_nodes -e reinstall_p
 `confirm_count` moet het aantal geselecteerde Pi's zijn, anders gebeurt er
 niets. Het schrijven en controleren van het image duurt per Pi enkele minuten.
 Daarna heeft de Pi het nieuwe image, je SSH-key en zijn hostnaam; zijn oude
-SSH-host-key is verwijderd uit `~/.ssh/known_hosts` op de Mac.
+SSH-host-key is in `~/.ssh/known_hosts` op de Mac vervangen door de nieuwe,
+onder zowel de hostnaam als `ansible_host`, zodat `ssh <host>` zonder vraag
+inlogt. De nieuwe key wordt van de Pi gelezen via de verbinding die Ansible al
+vertrouwt (geen `ssh-keyscan`).
 
 ## Een Pi die niet meer opstart
 

@@ -147,6 +147,30 @@
           wrong: {{ reinstall_cloud_init.stdout_lines | join('; ') }}
         quiet: true
 
+    # Ansible connects through ansible_host (often the IP address), so
+    # accept-new stored the new host key only under that address, and
+    # 'ssh <hostname>' would ask about the key once more. Read the new key
+    # from the Pi itself, over this connection that is already trusted and
+    # checked (hostname above), and store it under the hostname and the
+    # address. No ssh-keyscan: nothing else can slip in a key.
+    - name: Read the new SSH host key of the Pi
+      ansible.builtin.slurp:
+        src: /etc/ssh/ssh_host_ed25519_key.pub
+      register: reinstall_host_key
+
+    - name: Remember the new SSH host key on this computer
+      delegate_to: localhost
+      throttle: 1
+      ansible.builtin.known_hosts:
+        name: "{{ item }}"
+        key: "{{ item }} {{ (reinstall_host_key.content | b64decode).split()[0:2] | join(' ') }}"
+        state: present
+      loop: "{{ [inventory_hostname, ansible_host | default(inventory_hostname)] | unique }}"
+      register: reinstall_known_hosts_new
+      until: reinstall_known_hosts_new is not failed
+      retries: 3
+      delay: 2
+
     - name: Clean up the release on the netboot server
       delegate_to: "{{ netboot_server_host }}"
       become: true
